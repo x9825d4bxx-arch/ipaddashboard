@@ -36,6 +36,9 @@
   let srcIndex = 0;
   let pollTimer = null, rafId = 0, lastOk = 0, lastFrameTrail = 0;
   let filter = 'all', selected = null, lastInteract = 0;
+  // follow mode
+  let follow = null; // { hex, pausedUntil, hist: [[lat,lon]], histLine, projLine, endMarkers, traceAt }
+  let lastFollowPan = 0;
   const planes = new Map(); // hex -> state
   let routes = loadRoutes();
   const routeQueue = new Set();
@@ -107,7 +110,7 @@
           const j = await res.json();
           const fr = j && j.response && j.response.flightroute;
           if (fr && fr.origin && fr.destination) {
-            routes[cs] = { ts: Date.now(), from: fr.origin.iata_code || fr.origin.icao_code, fromCity: fr.origin.municipality || '', to: fr.destination.iata_code || fr.destination.icao_code, toCity: fr.destination.municipality || '', airline: fr.airline && fr.airline.name };
+            routes[cs] = { ts: Date.now(), from: fr.origin.iata_code || fr.origin.icao_code, fromCity: fr.origin.municipality || '', to: fr.destination.iata_code || fr.destination.icao_code, toCity: fr.destination.municipality || '', airline: fr.airline && fr.airline.name, fromLat: fr.origin.latitude, fromLon: fr.origin.longitude, toLat: fr.destination.latitude, toLon: fr.destination.longitude };
           } else routes[cs] = { ts: Date.now(), none: true };
         } catch (e) { routes[cs] = { ts: Date.now() - ROUTE_TTL + 15 * 60 * 1000, none: true }; }
         await new Promise((r) => setTimeout(r, 300));
@@ -173,6 +176,12 @@
         clearTimeout(to);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const list = src.parse(await res.json());
+        if (follow && PROXY && !list.some((a) => a.hex === follow.hex)) {
+          try {
+            const r2 = await fetch(`${PROXY}/v2/hex/${follow.hex}`, { cache: 'no-store' });
+            if (r2.ok) list.push(...parseReadsb(await r2.json()));
+          } catch (e) { /* keep last known */ }
+        }
         ingest(list);
         if (i) { srcIndex = (srcIndex + i) % SOURCES.length; }
         ok = true;
@@ -187,7 +196,7 @@
     const now = Date.now();
     const seen = new Set();
     list.forEach((a) => {
-      if (distNm(a, JFK) * 1.15078 > RADIUS_MI + 2) return;
+      if (distNm(a, JFK) * 1.15078 > RADIUS_MI + 2 && !(follow && a.hex === follow.hex)) return;
       seen.add(a.hex);
       let p = planes.get(a.hex);
       if (!p) {
@@ -204,6 +213,7 @@
       p.trail.push([a.lat, a.lon]);
       if (p.trail.length > 24) p.trail.shift();
       if (p.callsign && !routeFor(p.callsign)) routeQueue.add(p.callsign);
+      if (follow && a.hex === follow.hex) followAddPoint(a);
     });
     planes.forEach((p, hex) => { if (!seen.has(hex) && now - p.lastSeen > 45000) removePlane(hex); });
     classifyAll();
@@ -243,6 +253,7 @@
     });
     map.on('movestart zoomstart', (e) => { if (e.hard !== false) lastInteract = Date.now(); });
     map.on('click', () => select(null));
+    map.on('dragstart', () => { if (follow) follow.pausedUntil = Date.now() + 5000; });
     map.getContainer().addEventListener('touchstart', () => { lastInteract = Date.now(); }, { passive: true });
   }
 
@@ -309,9 +320,134 @@
       p.disp = { lat: pred.lat + p.off.lat * k, lon: pred.lon + p.off.lon * k };
       p.marker.setLatLng([p.disp.lat, p.disp.lon]);
       styleMarker(p);
-      if (doTrail) p.line.setLatLngs(p.trail.concat([[p.disp.lat, p.disp.lon]]));
+      if (doTrail) p.line.setLatLngs(follow && follow.hex === p.hex ? [] : p.trail.concat([[p.disp.lat, p.disp.lon]]));
     });
-    if (lastInteract && now - lastInteract > 120000) { lastInteract = 0; recenter(true); }
+    if (follow) {
+      const fp = planes.get(follow.hex);
+      if (fp && now > follow.pausedUntil && now - lastFollowPan > 60) {
+        lastFollowPan = now;
+        map.setView(followCenter(fp), map.getZoom(), { animate: false });
+      }
+      if (fp && follow.histLine && doTrail) follow.histLine.setLatLngs(follow.hist.concat([[fp.disp.lat, fp.disp.lon]]));
+      if (fp && follow.projLine && doTrail) drawProjection(fp);
+    } else if (lastInteract && now - lastInteract > 120000) { lastInteract = 0; recenter(true); }
+  }
+
+  // ---------- follow mode ----------
+  function startFollow(hex) {
+    stopFollow(false);
+    const p = planes.get(hex);
+    if (!p) return;
+    follow = { hex, pausedUntil: 0, hist: p.trail.slice(), traceAt: 0 };
+    const color = kindColor(p);
+    follow.histLine = L.polyline(follow.hist, { color, weight: 3, opacity: 0.9, interactive: false }).addTo(map);
+    follow.projLine = L.polyline([], { color: '#FFFFFF', weight: 2, opacity: 0.7, dashArray: '6 8', interactive: false }).addTo(map);
+    follow.endMarkers = L.layerGroup().addTo(map);
+    // ~10 mile view around the plane
+    const ne = project(p.disp.lat, p.disp.lon, 45, 10 / 1.15078 * Math.SQRT2);
+    const sw = project(p.disp.lat, p.disp.lon, 225, 10 / 1.15078 * Math.SQRT2);
+    map.fitBounds([[sw.lat, sw.lon], [ne.lat, ne.lon]], { animate: false });
+    map.setView(followCenter(p), map.getZoom(), { animate: false });
+    loadTrace();
+    ensureRouteCoords(p);
+    renderDetail();
+  }
+  // Keep the plane in the open part of the map, up and right of the detail card.
+  function followCenter(p) {
+    const z = map.getZoom(), size = map.getSize();
+    const want = L.point(Math.min(size.x * 0.5 + 170, size.x - 120), size.y * 0.36);
+    const off = want.subtract(size.divideBy(2));
+    return map.unproject(map.project([p.disp.lat, p.disp.lon], z).subtract(off), z);
+  }
+  function stopFollow(rerender) {
+    if (!follow) return;
+    ['histLine', 'projLine', 'endMarkers'].forEach((k) => { if (follow[k]) map.removeLayer(follow[k]); });
+    follow = null;
+    lastInteract = Date.now() - 110000; // drift back to the JFK view ~10 s later
+    if (rerender !== false) renderDetail();
+  }
+  function followAddPoint(a) {
+    const last = follow.hist[follow.hist.length - 1];
+    if (!last || last[0] !== a.lat || last[1] !== a.lon) follow.hist.push([a.lat, a.lon]);
+    if (Date.now() - follow.traceAt > 120000) loadTrace();
+  }
+  // Full track of the current leg from adsb.lol (via the proxy).
+  async function loadTrace() {
+    if (!follow || !PROXY) return;
+    const hex = follow.hex;
+    follow.traceAt = Date.now();
+    const sub = hex.slice(-2);
+    const get = async (kind) => {
+      try { const r = await fetch(`${PROXY}/data/traces/${sub}/trace_${kind}_${hex}.json`, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+    };
+    const [full, recent] = await Promise.all([get('full'), get('recent')]);
+    if (!follow || follow.hex !== hex) return;
+    const pts = [];
+    [full, recent].forEach((j) => {
+      if (!j || !Array.isArray(j.trace)) return;
+      j.trace.forEach((t) => pts.push({ ts: j.timestamp + t[0], lat: t[1], lon: t[2], ground: t[3] === 'ground', leg: (t[6] & 2) === 2 }));
+    });
+    if (!pts.length) return;
+    pts.sort((a, b) => a.ts - b.ts);
+    // keep only the current leg: after the last "new leg" flag, a long gap, or the last stretch on the ground
+    let start = 0;
+    for (let i = pts.length - 1; i > 0; i--) {
+      if (pts[i].leg || pts[i].ts - pts[i - 1].ts > 30 * 60) { start = i; break; }
+    }
+    let leg = pts.slice(start);
+    const p = planes.get(hex);
+    if (p && !p.ground) {
+      let g = -1;
+      leg.forEach((q, i) => { if (q.ground) g = i; });
+      if (g >= 0) leg = leg.slice(g);
+    }
+    const newer = follow.hist.filter(() => true);
+    follow.hist = leg.map((q) => [q.lat, q.lon]);
+    // keep live points that arrived after the trace snapshot
+    const lastTs = leg.length ? leg[leg.length - 1].ts * 1000 : 0;
+    if (Date.now() - lastTs > 20000 && newer.length) follow.hist.push(...newer.slice(-6));
+  }
+  function ensureRouteCoords(p) {
+    if (!p.callsign) return;
+    const r = routeFor(p.callsign);
+    if (r && (r.none || r.toLat != null)) return;
+    delete routes[p.callsign];
+    routeQueue.add(p.callsign);
+    lookupRoutes();
+  }
+  // great-circle points from a to b
+  function greatCircle(a, b, n) {
+    const φ1 = a.lat * D2R, λ1 = a.lon * D2R, φ2 = b.lat * D2R, λ2 = b.lon * D2R;
+    const d = 2 * Math.asin(Math.sqrt(Math.sin((φ2 - φ1) / 2) ** 2 + Math.cos(φ1) * Math.cos(φ2) * Math.sin((λ2 - λ1) / 2) ** 2));
+    if (d < 1e-6) return [[a.lat, a.lon], [b.lat, b.lon]];
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const f = i / n, A = Math.sin((1 - f) * d) / Math.sin(d), B = Math.sin(f * d) / Math.sin(d);
+      const x = A * Math.cos(φ1) * Math.cos(λ1) + B * Math.cos(φ2) * Math.cos(λ2);
+      const y = A * Math.cos(φ1) * Math.sin(λ1) + B * Math.cos(φ2) * Math.sin(λ2);
+      const z = A * Math.sin(φ1) + B * Math.sin(φ2);
+      out.push([Math.atan2(z, Math.sqrt(x * x + y * y)) * R2D, Math.atan2(y, x) * R2D]);
+    }
+    return out;
+  }
+  // Projected path: on to the destination airport when the route is known, else 10 minutes straight ahead.
+  function drawProjection(p) {
+    const r = p.route;
+    let pts;
+    follow.endMarkers.clearLayers();
+    if (r && r.toLat != null && !p.ground) {
+      const dest = { lat: r.toLat, lon: r.toLon };
+      pts = greatCircle(p.disp, dest, 96);
+      follow.endMarkers.addLayer(L.marker([dest.lat, dest.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="apt-label">${r.to}</div>`, iconSize: [40, 16], iconAnchor: [-10, 8] }) }));
+      follow.endMarkers.addLayer(L.circleMarker([dest.lat, dest.lon], { radius: 5, color: '#FFFFFF', weight: 2, fillColor: '#0B1018', fillOpacity: 1, interactive: false }));
+    } else if (!p.ground && p.gs > 40) {
+      const ahead = project(p.disp.lat, p.disp.lon, p.track, p.gs / 6);
+      pts = [[p.disp.lat, p.disp.lon], [ahead.lat, ahead.lon]];
+    } else pts = [];
+    follow.projLine.setLatLngs(pts);
+    if (r && r.fromLat != null && follow.hist.length) {
+      follow.endMarkers.addLayer(L.circleMarker([r.fromLat, r.fromLon], { radius: 4, color: '#8B98AB', weight: 2, fillColor: '#0B1018', fillOpacity: 1, interactive: false }));
+    }
   }
 
   // ---------- list + detail ----------
@@ -375,6 +511,7 @@
   }
 
   function select(hex, pan) {
+    if (follow && follow.hex !== hex) stopFollow(false);
     selected = hex;
     planes.forEach((p) => { p.drawnKey = ''; });
     renderList();
@@ -420,7 +557,8 @@
         <div><span>Vertical</span><span class="g-vr"></span></div>
         <div><span>From JFK</span><span class="g-dist"></span></div>
         <div><span>Reg.</span><span class="g-reg"></span></div>
-      </div>`;
+      </div>
+      <button class="d-follow" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Follow</span></button>`;
     if (wasOpen) box.style.animation = 'none'; else box.style.animation = '';
     fillBadge(box.querySelector('.badge'), info);
     box.querySelector('.d-flight').textContent = info.flight;
@@ -438,6 +576,12 @@
     box.querySelector('.g-dist').textContent = (distNm(p, JFK) * 1.15078).toFixed(1) + ' mi';
     box.querySelector('.g-reg').textContent = p.reg || '—';
     box.querySelector('.d-close').addEventListener('click', () => select(null));
+    const fb = box.querySelector('.d-follow');
+    const on = follow && follow.hex === p.hex;
+    fb.classList.toggle('on', !!on);
+    fb.setAttribute('aria-pressed', String(!!on));
+    fb.querySelector('span').textContent = on ? 'Following' : 'Follow';
+    fb.addEventListener('click', () => { if (follow && follow.hex === p.hex) stopFollow(); else startFollow(p.hex); });
     box.hidden = false;
   }
 

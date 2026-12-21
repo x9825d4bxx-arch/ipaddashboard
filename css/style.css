@@ -200,7 +200,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .d-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px 8px; padding-top: 12px; border-top: 1px solid #1F2B3D; }
 .d-grid div { display: flex; flex-direction: column; gap: 2px; }
 .d-grid span:first-child { font-size: 12px; color: #8B98AB; }
-.d-grid span:last-child { font: 500 15px var(--mono); }
+.d-grid span:last-child { font: 500 14px var(--mono); white-space: nowrap; }
 .d-close { position: absolute; top: -14px; right: -14px; width: 36px; height: 36px; border-radius: 50%; border: 1px solid #2C3B52; background: #16202F; display: flex; align-items: center; justify-content: center; }
 .d-close::before { content: ""; position: absolute; inset: -4px; }
 
@@ -208,3 +208,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .card *, .live .dot i { animation: none !important; }
 }
 .card.wig .c-name { padding-left: 44px; }
+
+.d-follow { min-height: 48px; border-radius: 14px; border: 1px solid #2C3B52; background: #16202F; color: #E6ECF4; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.d-follow.on { background: #E6ECF4; color: #06090E; border-color: #E6ECF4; }

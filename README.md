@@ -16,7 +16,11 @@ Switch pages with the round button at the bottom-right.
    - Data: [Open-Meteo](https://open-meteo.com/) forecast + geocoding, refreshed every 10 min.
 2. **JFK flights** — live map of traffic within ~30 miles of JFK, with a list of JFK arrivals and departures.
    - Airline badge + flight number from the ADS-B callsign (e.g. `DAL425` → DL 425, Delta).
-   - Tap a plane or a row for details (route, altitude, speed, aircraft, vertical rate, distance, registration).
+   - Tap a plane or a row for details (route, model, altitude, speed, vertical rate, distance, registration).
+   - **Follow** on the detail card keeps that plane centred (zoomed to ~10 mi), draws its track since take-off
+     (adsb.lol trace, via the proxy) and a dashed projected path: great circle to its destination when the route is known,
+     otherwise 10 minutes straight ahead. Keeps following outside the 30 mi area. Drag the map to pause for 5 s;
+     tap Following or close the card to stop.
    - Data refreshes every 15 s; planes move smoothly between updates.
    - Data: free ADS-B from [adsb.lol](https://adsb.lol), through a small proxy (see below).
      Routes from the adsb.lol route API (via the proxy), falling back to [adsbdb](https://www.adsbdb.com).
