@@ -35,7 +35,7 @@
       lock.addEventListener('release', () => { lock = null; });
     } catch (e) { lock = null; }
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { wake(); checkVersion(); } });
   document.addEventListener('pointerdown', wake, { passive: true });
 
   // Pick up new versions pushed to GitHub: check version.txt every 15 min, reload when changed.
