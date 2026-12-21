@@ -27,7 +27,7 @@ Switch pages with the round button at the bottom-right.
      Routes from the adsb.lol route API (via the proxy), falling back to [adsbdb](https://www.adsbdb.com).
    - "JFK traffic" is a best guess: a known route to/from JFK, otherwise a plane low and lined up with JFK
      (descending toward it = arriving, climbing away = departing). Everything else shows as grey "Other".
-   - Map: Esri Dark Gray Canvas (no key). Leaflet 1.9.4 is vendored in `vendor/leaflet`.
+   - Map: OpenStreetMap (CSS-darkened) Canvas (no key). Leaflet 1.9.4 is vendored in `vendor/leaflet`.
 
 ## Other behaviour
 

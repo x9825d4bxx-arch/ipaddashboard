@@ -216,3 +216,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .f-homes { display: flex; gap: 8px; }
 .f-home.on { background: #E6ECF4; color: #06090E; border-color: #E6ECF4; }
 .legend b { font-weight: 400; }
+
+/* OpenStreetMap tiles turned into a dark map */
+.osm-dark { filter: invert(1) hue-rotate(180deg) grayscale(0.6) brightness(0.75) contrast(1.1); }

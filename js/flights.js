@@ -299,10 +299,11 @@
 
   function initMap() {
     map = L.map('f-map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25, inertia: true });
-    // Esri "Dark Gray Canvas" basemap: free, no API key.
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 16,
-      attribution: 'Esri, HERE, Garmin, &copy; OpenStreetMap contributors'
+    // OpenStreetMap tiles (free, no key, kept up to date, e.g. HKG's third runway), darkened with a CSS filter.
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18,
+      className: 'osm-dark',
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).addTo(map);
     siteLayer = L.layerGroup().addTo(map);
     drawSite();
