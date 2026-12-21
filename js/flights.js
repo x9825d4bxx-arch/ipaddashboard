@@ -1,8 +1,8 @@
-/* JFK flight tracker page: live ADS-B traffic within ~30 miles of JFK. */
+/* Flight tracker page: live ADS-B traffic within ~30 miles of a home airport (JFK or HKG). */
 (function () {
   'use strict';
 
-  const JFK = { lat: 40.6413, lon: -73.7781 };
+  let JFK = { lat: 0, lon: 0 }; // centre of the current home airport (set from SITE below)
   const RADIUS_MI = 30;
   const RADIUS_NM = 26; // 30 statute miles
   const REFRESH_MS = 15000;
@@ -19,15 +19,26 @@
   if (PROXY) SOURCES.push({ name: 'adsb.lol', url: () => `${PROXY}/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb });
   SOURCES.push({ name: 'adsb.lol', url: () => `https://api.adsb.lol/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb });
 
-  const AIRPORTS = {
-    JFK: { lat: 40.6413, lon: -73.7781, name: 'New York JFK' },
-    LGA: { lat: 40.7769, lon: -73.8740, name: 'LaGuardia' },
-    EWR: { lat: 40.6895, lon: -74.1745, name: 'Newark' },
-    TEB: { lat: 40.8501, lon: -74.0608, name: 'Teterboro' },
-    ISP: { lat: 40.7952, lon: -73.1002, name: 'Islip' },
-    HPN: { lat: 41.0670, lon: -73.7076, name: 'White Plains' },
-    FRG: { lat: 40.7288, lon: -73.4134, name: 'Farmingdale' }
+  // Home airports the page can centre on. `airports` are the fields nearby, used to tell which field a plane is using.
+  const SITES = {
+    JFK: {
+      code: 'JFK', icao: 'KJFK', city: 'New York', tz: 'America/New_York', lat: 40.6413, lon: -73.7781, labels: ['JFK', 'LGA', 'EWR'],
+      airports: {
+        JFK: { lat: 40.6413, lon: -73.7781 }, LGA: { lat: 40.7769, lon: -73.8740 }, EWR: { lat: 40.6895, lon: -74.1745 },
+        TEB: { lat: 40.8501, lon: -74.0608 }, ISP: { lat: 40.7952, lon: -73.1002 }, HPN: { lat: 41.0670, lon: -73.7076 }, FRG: { lat: 40.7288, lon: -73.4134 }
+      }
+    },
+    HKG: {
+      code: 'HKG', icao: 'VHHH', city: 'Hong Kong', tz: 'Asia/Hong_Kong', lat: 22.3080, lon: 113.9185, labels: ['HKG', 'MFM', 'SZX', 'ZUH'],
+      airports: {
+        HKG: { lat: 22.3080, lon: 113.9185 }, MFM: { lat: 22.1496, lon: 113.5915 }, SZX: { lat: 22.6393, lon: 113.8107 },
+        ZUH: { lat: 22.0064, lon: 113.3760 }, CAN: { lat: 23.3924, lon: 113.2988 }
+      }
+    }
   };
+  let SITE = SITES[localStorage.getItem('desk.site')] || SITES.JFK;
+  let AIRPORTS = SITE.airports;
+  JFK = { lat: SITE.lat, lon: SITE.lon };
 
   const ROUTE_KEY = 'desk.routes.v1';
   const ROUTE_TTL = 12 * 3600 * 1000;
@@ -147,7 +158,7 @@
     }
     return best;
   }
-  function isJFK(code) { return code === 'JFK' || code === 'KJFK'; }
+  function isJFK(code) { return code === SITE.code || code === SITE.icao; }
   function classify(p) {
     const r = p.callsign ? routeFor(p.callsign) : null;
     p.route = r && !r.none ? r : null;
@@ -156,7 +167,7 @@
       if (isJFK(p.route.from)) return 'dep';
     }
     const h = heuristic(p);
-    if (h && h.code === 'JFK') {
+    if (h && h.code === SITE.code) {
       // strong geometric signal near JFK beats a route that says otherwise
       if (!p.route || distNm(p, JFK) < 8) return h.kind;
     }
@@ -167,6 +178,7 @@
   // ---------- fetching ----------
   async function poll() {
     let ok = false;
+    const site = SITE.code;
     for (let i = 0; i < SOURCES.length && !ok; i++) {
       const src = SOURCES[(srcIndex + i) % SOURCES.length];
       try {
@@ -182,11 +194,12 @@
             if (r2.ok) list.push(...parseReadsb(await r2.json()));
           } catch (e) { /* keep last known */ }
         }
+        if (site !== SITE.code) return; // home airport changed while this was loading
         ingest(list);
         if (i) { srcIndex = (srcIndex + i) % SOURCES.length; }
         ok = true;
         lastOk = Date.now();
-        $('f-src').textContent = 'New York · ' + src.name;
+        $('f-src').textContent = SITE.city + ' · ' + src.name;
       } catch (e) { /* try next source */ }
     }
     updateLive();
@@ -238,23 +251,31 @@
       maxZoom: 16,
       attribution: 'Esri, HERE, Garmin, &copy; OpenStreetMap contributors'
     }).addTo(map);
+    siteLayer = L.layerGroup().addTo(map);
+    drawSite();
     recenter(false);
-    // range rings
-    [10, 20, 30].forEach((mi) => {
-      L.circle([JFK.lat, JFK.lon], { radius: mi * 1609.34, color: '#2A3A52', weight: 1, dashArray: '3 6', fill: false, interactive: false }).addTo(map);
-      const pt = project(JFK.lat, JFK.lon, 90, mi / 1.15078);
-      L.marker([pt.lat, pt.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="ring-label">${mi} mi</div>`, iconSize: [40, 14], iconAnchor: [-4, 7] }) }).addTo(map);
-    });
-    // airport labels
-    Object.entries(AIRPORTS).forEach(([code, a]) => {
-      if (!['JFK', 'LGA', 'EWR'].includes(code)) return;
-      L.circleMarker([a.lat, a.lon], { radius: code === 'JFK' ? 6 : 4, color: code === 'JFK' ? '#E6ECF4' : '#6F7D92', weight: 2, fillColor: '#0B1018', fillOpacity: 1, interactive: false }).addTo(map);
-      L.marker([a.lat, a.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="apt-label ${code === 'JFK' ? '' : 'minor'}">${code}</div>`, iconSize: [40, 16], iconAnchor: [-10, 8] }) }).addTo(map);
-    });
     map.on('movestart zoomstart', (e) => { if (e.hard !== false) lastInteract = Date.now(); });
     map.on('click', () => select(null));
     map.on('dragstart', () => { if (follow) follow.pausedUntil = Date.now() + 5000; });
     map.getContainer().addEventListener('touchstart', () => { lastInteract = Date.now(); }, { passive: true });
+  }
+
+  let siteLayer = null;
+  function drawSite() {
+    siteLayer.clearLayers();
+    const C = SITE.code;
+    // range rings
+    [10, 20, 30].forEach((mi) => {
+      L.circle([JFK.lat, JFK.lon], { radius: mi * 1609.34, color: '#2A3A52', weight: 1, dashArray: '3 6', fill: false, interactive: false }).addTo(siteLayer);
+      const pt = project(JFK.lat, JFK.lon, 90, mi / 1.15078);
+      L.marker([pt.lat, pt.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="ring-label">${mi} mi</div>`, iconSize: [40, 14], iconAnchor: [-4, 7] }) }).addTo(siteLayer);
+    });
+    // airport labels
+    Object.entries(AIRPORTS).forEach(([code, a]) => {
+      if (!SITE.labels.includes(code)) return;
+      L.circleMarker([a.lat, a.lon], { radius: code === C ? 6 : 4, color: code === C ? '#E6ECF4' : '#6F7D92', weight: 2, fillColor: '#0B1018', fillOpacity: 1, interactive: false }).addTo(siteLayer);
+      L.marker([a.lat, a.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="apt-label ${code === C ? '' : 'minor'}">${code}</div>`, iconSize: [40, 16], iconAnchor: [-10, 8] }) }).addTo(siteLayer);
+    });
   }
 
   function recenter(animate) {
@@ -459,7 +480,7 @@
   }
   function routeText(p) {
     if (p.route) return p.route.from + ' → ' + p.route.to;
-    return p.kind === 'arr' ? '→ JFK' : p.kind === 'dep' ? 'JFK →' : '';
+    return p.kind === 'arr' ? '→ ' + SITE.code : p.kind === 'dep' ? SITE.code + ' →' : '';
   }
 
   // Real airline logo (pics.avs.io, free, no key) on a white tile; falls back to the colour + code badge.
@@ -482,11 +503,11 @@
     const air = all.filter((p) => !p.ground);
     const nArr = all.filter((p) => p.kind === 'arr').length;
     const nDep = all.filter((p) => p.kind === 'dep').length;
-    $('f-counts').textContent = `${air.length} flying · ${all.length - air.length} on ground · JFK ${nArr} in / ${nDep} out`;
+    $('f-counts').textContent = `${air.length} flying · ${all.length - air.length} on ground · ${SITE.code} ${nArr} in / ${nDep} out`;
     const rows = all.filter(shown).sort((a, b) => (a.ground - b.ground) || (distNm(a, JFK) - distNm(b, JFK)));
     const box = $('f-list');
     if (!rows.length) {
-      box.innerHTML = `<div class="empty">${lastOk ? (filter === 'all' ? 'No flights in the area right now.' : 'No JFK ' + (filter === 'arr' ? 'arrivals' : 'departures') + ' right now.') : 'Waiting for live data…'}</div>`;
+      box.innerHTML = `<div class="empty">${lastOk ? (filter === 'all' ? 'No flights in the area right now.' : 'No ' + SITE.code + ' ' + (filter === 'arr' ? 'arrivals' : 'departures') + ' right now.') : 'Waiting for live data…'}</div>`;
       return;
     }
     const frag = document.createDocumentFragment();
@@ -532,12 +553,12 @@
     if (!p) { box.hidden = true; return; }
     const info = parseCallsign(p.callsign);
     const color = kindColor(p);
-    const status = p.ground ? 'On ground' : p.kind === 'arr' ? 'Arriving JFK' : p.kind === 'dep' ? 'Departed JFK' : 'In flight';
+    const status = p.ground ? 'On ground' : p.kind === 'arr' ? 'Arriving ' + SITE.code : p.kind === 'dep' ? 'Departed ' + SITE.code : 'In flight';
     const r = p.route;
-    const from = r ? r.from : (p.kind === 'dep' ? 'JFK' : '—');
-    const to = r ? r.to : (p.kind === 'arr' ? 'JFK' : '—');
-    const fromCity = r ? r.fromCity : (p.kind === 'dep' ? 'New York' : 'Unknown');
-    const toCity = r ? r.toCity : (p.kind === 'arr' ? 'New York' : 'Unknown');
+    const from = r ? r.from : (p.kind === 'dep' ? SITE.code : '—');
+    const to = r ? r.to : (p.kind === 'arr' ? SITE.code : '—');
+    const fromCity = r ? r.fromCity : (p.kind === 'dep' ? SITE.city : 'Unknown');
+    const toCity = r ? r.toCity : (p.kind === 'arr' ? SITE.city : 'Unknown');
     const vr = Math.round(p.rate / 50) * 50;
     const wasOpen = !box.hidden && box.dataset.hex === p.hex;
     box.dataset.hex = p.hex;
@@ -557,7 +578,7 @@
         <div><span>Speed</span><span class="g-spd"></span></div>
         <div><span>Aircraft</span><span class="g-type"></span></div>
         <div><span>Vertical</span><span class="g-vr"></span></div>
-        <div><span>From JFK</span><span class="g-dist"></span></div>
+        <div><span>From ${SITE.code}</span><span class="g-dist"></span></div>
         <div><span>Reg.</span><span class="g-reg"></span></div>
       </div>
       <button class="d-follow" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Follow</span></button>`;
@@ -600,7 +621,39 @@
   }
 
   function tickClock() {
-    $('f-time').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+    $('f-time').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: SITE.tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+  }
+
+  // ---------- home airport ----------
+  function applySiteText() {
+    const C = SITE.code;
+    $('f-h1').textContent = 'Around ' + C;
+    document.querySelector('#page-flights .seg [data-f="arr"]').textContent = C + ' in';
+    document.querySelector('#page-flights .seg [data-f="dep"]').textContent = C + ' out';
+    $('f-leg-arr').textContent = C + ' arrival';
+    $('f-leg-dep').textContent = C + ' departure';
+    document.querySelectorAll('.f-home').forEach((b) => b.classList.toggle('on', b.dataset.site === C));
+    const nav = document.querySelector('.fab-menu [data-page="flights"] span');
+    if (nav) nav.textContent = C + ' flights';
+    tickClock();
+  }
+  function setSite(code) {
+    if (!SITES[code] || code === SITE.code) return;
+    stopFollow(false);
+    select(null);
+    [...planes.keys()].forEach(removePlane);
+    SITE = SITES[code];
+    AIRPORTS = SITE.airports;
+    JFK = { lat: SITE.lat, lon: SITE.lon };
+    localStorage.setItem('desk.site', code);
+    lastOk = 0;
+    drawSite();
+    lastInteract = 0;
+    recenter(false);
+    applySiteText();
+    renderList();
+    updateLive();
+    poll();
   }
 
   // ---------- lifecycle ----------
@@ -616,7 +669,10 @@
         renderList();
       });
     });
-    $('f-home').addEventListener('click', () => { stopFollow(); lastInteract = 0; recenter(true); });
+    document.querySelectorAll('.f-home').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.site === SITE.code) { stopFollow(); lastInteract = 0; recenter(true); } else setSite(b.dataset.site);
+    }));
+    applySiteText();
     tickClock();
     setInterval(tickClock, 5000);
     rafId = requestAnimationFrame(frame);

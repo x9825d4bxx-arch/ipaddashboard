@@ -14,7 +14,8 @@ Switch pages with the round button at the bottom-right.
    - Remove: long-press any card, tap the **−**, then **Done**.
    - Cities are saved on the iPad (localStorage).
    - Data: [Open-Meteo](https://open-meteo.com/) forecast + geocoding, refreshed every 10 min.
-2. **JFK flights** — live map of traffic within ~30 miles of JFK, with a list of JFK arrivals and departures.
+2. **Flights** — live map of traffic within ~30 miles of a home airport, **JFK** or **HKG** (buttons under the legend;
+   tap the active one to reset the view), with a list of all flights and that airport's arrivals and departures.
    - Airline badge + flight number from the ADS-B callsign (e.g. `DAL425` → DL 425, Delta).
    - Tap a plane or a row for details (route, model, altitude, speed, vertical rate, distance, registration).
    - **Follow** on the detail card keeps that plane centred (zoomed to ~10 mi), draws its track since take-off
