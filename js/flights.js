@@ -97,33 +97,11 @@
   async function lookupRoutes() {
     if (routeBusy || !routeQueue.size) return;
     routeBusy = true;
-    const batch = [...routeQueue].slice(0, 30);
+    const batch = [...routeQueue].slice(0, 10);
     batch.forEach((cs) => routeQueue.delete(cs));
-    // 1) adsb.lol routeset (batched, only via the proxy)
-    let done = false;
-    if (PROXY) try {
-      const body = { planes: batch.map((cs) => { const p = [...planes.values()].find((x) => x.callsign === cs); return { callsign: cs, lat: p ? p.lat : JFK.lat, lng: p ? p.lon : JFK.lon }; }) };
-      const res = await fetch(PROXY + '/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (res.ok) {
-        const arr = await res.json();
-        const seen = new Set();
-        (Array.isArray(arr) ? arr : []).forEach((r) => {
-          const cs = (r.callsign || '').trim();
-          if (!cs) return;
-          seen.add(cs);
-          const aps = r._airports || [];
-          if (aps.length >= 2 && r.plausible !== false) {
-            const o = aps[0], d = aps[aps.length - 1];
-            routes[cs] = { ts: Date.now(), from: o.iata || o.icao, fromCity: o.location || o.name || '', to: d.iata || d.icao, toCity: d.location || d.name || '' };
-          } else routes[cs] = { ts: Date.now(), none: true };
-        });
-        batch.forEach((cs) => { if (!seen.has(cs)) routes[cs] = { ts: Date.now(), none: true }; });
-        done = true;
-      }
-    } catch (e) { /* try fallback */ }
-    // 2) adsbdb per-callsign fallback
-    if (!done) {
-      for (const cs of batch.slice(0, 8)) {
+    // adsbdb per-callsign lookup (sends CORS headers, no key)
+    {
+      for (const cs of batch) {
         try {
           const res = await fetch('https://api.adsbdb.com/v0/callsign/' + encodeURIComponent(cs));
           const j = await res.json();
