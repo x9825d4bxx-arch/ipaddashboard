@@ -10,11 +10,14 @@
 
   // Free ADS-B feeds that allow browser (CORS) requests. Tried in order; the
   // first one that works is remembered.
-  const SOURCES = [
-    { name: 'adsb.lol', url: () => `https://api.adsb.lol/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb },
-    { name: 'airplanes.live', url: () => `https://api.airplanes.live/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb },
-    { name: 'OpenSky', url: () => { const d = 0.5; return `https://opensky-network.org/api/states/all?lamin=${JFK.lat - d}&lomin=${JFK.lon - d * 1.35}&lamax=${JFK.lat + d}&lomax=${JFK.lon + d * 1.35}`; }, parse: parseOpenSky }
-  ];
+  // Browsers can only read feeds that send CORS headers. adsb.lol does not, so it is reached
+  // through a tiny proxy (see proxy/worker.js) whose URL is set in js/config.js.
+  const CFG = window.DESK_CONFIG || {};
+  const PROXY = (new URLSearchParams(location.search).get('proxy') || localStorage.getItem('desk.proxy') || CFG.adsbProxy || '').replace(/\/+$/, '');
+  if (new URLSearchParams(location.search).get('proxy')) localStorage.setItem('desk.proxy', PROXY);
+  const SOURCES = [];
+  if (PROXY) SOURCES.push({ name: 'adsb.lol', url: () => `${PROXY}/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb });
+  SOURCES.push({ name: 'adsb.lol', url: () => `https://api.adsb.lol/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb });
 
   const AIRPORTS = {
     JFK: { lat: 40.6413, lon: -73.7781, name: 'New York JFK' },
@@ -30,7 +33,7 @@
   const ROUTE_TTL = 12 * 3600 * 1000;
 
   let map = null, inited = false, active = false;
-  let srcIndex = +(localStorage.getItem('desk.adsb.src') || 0) % SOURCES.length;
+  let srcIndex = 0;
   let pollTimer = null, rafId = 0, lastOk = 0, lastFrameTrail = 0;
   let filter = 'all', selected = null, lastInteract = 0;
   const planes = new Map(); // hex -> state
@@ -96,11 +99,11 @@
     routeBusy = true;
     const batch = [...routeQueue].slice(0, 30);
     batch.forEach((cs) => routeQueue.delete(cs));
-    // 1) adsb.lol routeset (batched)
+    // 1) adsb.lol routeset (batched, only via the proxy)
     let done = false;
-    try {
+    if (PROXY) try {
       const body = { planes: batch.map((cs) => { const p = [...planes.values()].find((x) => x.callsign === cs); return { callsign: cs, lat: p ? p.lat : JFK.lat, lng: p ? p.lon : JFK.lon }; }) };
-      const res = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await fetch(PROXY + '/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (res.ok) {
         const arr = await res.json();
         const seen = new Set();
@@ -193,7 +196,7 @@
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const list = src.parse(await res.json());
         ingest(list);
-        if (i) { srcIndex = (srcIndex + i) % SOURCES.length; localStorage.setItem('desk.adsb.src', srcIndex); }
+        if (i) { srcIndex = (srcIndex + i) % SOURCES.length; }
         ok = true;
         lastOk = Date.now();
         $('f-src').textContent = 'New York · ' + src.name;
@@ -242,9 +245,10 @@
 
   function initMap() {
     map = L.map('f-map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25, inertia: true });
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      subdomains: 'abcd', maxZoom: 18,
-      attribution: '&copy; OpenStreetMap &copy; CARTO'
+    // Esri "Dark Gray Canvas" basemap: free, no API key.
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 16,
+      attribution: 'Esri, HERE, Garmin, &copy; OpenStreetMap contributors'
     }).addTo(map);
     recenter(false);
     // range rings
@@ -446,7 +450,11 @@
     const stale = !lastOk || Date.now() - lastOk > 60000;
     live.classList.toggle('stale', stale);
     $('f-live').textContent = stale ? (lastOk ? 'Reconnecting…' : 'Connecting…') : 'Live · 30 mi';
-    if (!lastOk && !planes.size) $('f-list').innerHTML = '<div class="empty">Waiting for live data… If this stays, the free ADS-B feeds may be busy. It will keep retrying.</div>';
+    if (!lastOk && !planes.size) {
+      $('f-list').innerHTML = PROXY
+        ? '<div class="empty">Waiting for live data… It will keep retrying.</div>'
+        : '<div class="empty">Live flight data needs a small proxy (free Cloudflare Worker). Setup steps are in the README under “Flight data proxy”.</div>';
+    }
   }
 
   function tickClock() {

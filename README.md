@@ -18,11 +18,11 @@ Switch pages with the round button at the bottom-right.
    - Airline badge + flight number from the ADS-B callsign (e.g. `DAL425` → DL 425, Delta).
    - Tap a plane or a row for details (route, altitude, speed, aircraft, vertical rate, distance, registration).
    - Data refreshes every 15 s; planes move smoothly between updates.
-   - Data: free ADS-B feeds, tried in order: [adsb.lol](https://adsb.lol), [airplanes.live](https://airplanes.live),
-     [OpenSky](https://opensky-network.org). Routes from the adsb.lol route API, falling back to [adsbdb](https://www.adsbdb.com).
+   - Data: free ADS-B from [adsb.lol](https://adsb.lol), through a small proxy (see below).
+     Routes from the adsb.lol route API (via the proxy), falling back to [adsbdb](https://www.adsbdb.com).
    - "JFK traffic" is a best guess: a known route to/from JFK, otherwise a plane low and lined up with JFK
      (descending toward it = arriving, climbing away = departing). Everything else shows as grey "Other".
-   - Map: © OpenStreetMap contributors, © CARTO. Leaflet 1.9.4 is vendored in `vendor/leaflet`.
+   - Map: Esri Dark Gray Canvas (no key). Leaflet 1.9.4 is vendored in `vendor/leaflet`.
 
 ## Other behaviour
 
@@ -35,6 +35,18 @@ Switch pages with the round button at the bottom-right.
 
 Settings → Pages → Build and deployment → Source: **Deploy from a branch**, Branch: **main**, folder **/ (root)** → Save.
 The site appears at `https://<user>.github.io/ipaddashboard/` after a minute.
+
+## Flight data proxy (one-time, free)
+
+The adsb.lol API doesn't send CORS headers, so a web page can't read it directly. (Tested Dec 2026: airplanes.live
+now needs an API key; OpenSky, adsb.fi and public CORS proxies are blocked or need keys.) A free Cloudflare Worker fixes it:
+
+1. Sign up at https://dash.cloudflare.com/sign-up (free plan).
+2. Workers & Pages → Create → **Create Worker** (Hello World) → name it e.g. `desk-adsb` → Deploy.
+3. **Edit code** → replace everything with `proxy/worker.js` from this repo → Deploy.
+4. Copy the Worker URL (like `https://desk-adsb.<you>.workers.dev`) into `adsbProxy` in `js/config.js`, and bump `version.txt`.
+
+Free plan: 100,000 requests/day; the dashboard uses about 6,000/day if left on the JFK page 24 h.
 
 ## Install on the iPad
 
