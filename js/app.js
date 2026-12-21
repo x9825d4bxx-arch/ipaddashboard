@@ -43,7 +43,12 @@
   async function checkVersion() {
     try {
       const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
-      if (version && v && v !== version) location.reload();
+      if (version && v && v !== version) {
+        // GitHub Pages lets browsers cache files for 10 min: refresh them first so the reload gets the new code.
+        const files = ['./', 'index.html', 'css/style.css', 'js/config.js', 'js/airlines.js', 'js/weather.js', 'js/flights.js', 'js/app.js'];
+        await Promise.all(files.map((f) => fetch(f, { cache: 'reload' }).catch(() => null)));
+        location.reload();
+      }
       version = v || version;
     } catch (e) { /* offline */ }
   }
