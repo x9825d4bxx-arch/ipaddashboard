@@ -1,0 +1,35 @@
+/*
+ * Cloudflare Worker: read-only CORS proxy for the adsb.lol API, used by the dashboard's JFK page.
+ * adsb.lol's API has no CORS headers, so a web page can't read it directly.
+ * Only forwards the two adsb.lol endpoints the dashboard uses, and only for the allowed origins.
+ */
+const ALLOWED_ORIGINS = ['https://x9825d4bxx-arch.github.io', 'http://localhost:8000'];
+const ALLOWED = [/^\/v2\/point\/-?[\d.]+\/-?[\d.]+\/\d+$/, /^\/api\/0\/routeset$/];
+
+export default {
+  async fetch(request) {
+    const origin = request.headers.get('Origin') || '';
+    const cors = {
+      'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '86400',
+      'Vary': 'Origin'
+    };
+    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+
+    const url = new URL(request.url);
+    if (!ALLOWED.some((re) => re.test(url.pathname))) return new Response('Not found', { status: 404, headers: cors });
+    if (request.method === 'POST' && url.pathname !== '/api/0/routeset') return new Response('Method not allowed', { status: 405, headers: cors });
+
+    const upstream = await fetch('https://api.adsb.lol' + url.pathname, {
+      method: request.method,
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'desk-dashboard-proxy' },
+      body: request.method === 'POST' ? await request.text() : undefined,
+      cf: { cacheTtl: 5, cacheEverything: request.method === 'GET' }
+    });
+    const res = new Response(upstream.body, upstream);
+    Object.entries(cors).forEach(([k, v]) => res.headers.set(k, v));
+    return res;
+  }
+};
