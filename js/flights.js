@@ -1,0 +1,489 @@
+/* JFK flight tracker page: live ADS-B traffic within ~30 miles of JFK. */
+(function () {
+  'use strict';
+
+  const JFK = { lat: 40.6413, lon: -73.7781 };
+  const RADIUS_MI = 30;
+  const RADIUS_NM = 26; // 30 statute miles
+  const REFRESH_MS = 15000;
+  const ARR = '#F5B544', DEP = '#4FD1E8', OTHER = '#5B6678';
+
+  // Free ADS-B feeds that allow browser (CORS) requests. Tried in order; the
+  // first one that works is remembered.
+  const SOURCES = [
+    { name: 'adsb.lol', url: () => `https://api.adsb.lol/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb },
+    { name: 'airplanes.live', url: () => `https://api.airplanes.live/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb },
+    { name: 'OpenSky', url: () => { const d = 0.5; return `https://opensky-network.org/api/states/all?lamin=${JFK.lat - d}&lomin=${JFK.lon - d * 1.35}&lamax=${JFK.lat + d}&lomax=${JFK.lon + d * 1.35}`; }, parse: parseOpenSky }
+  ];
+
+  const AIRPORTS = {
+    JFK: { lat: 40.6413, lon: -73.7781, name: 'New York JFK' },
+    LGA: { lat: 40.7769, lon: -73.8740, name: 'LaGuardia' },
+    EWR: { lat: 40.6895, lon: -74.1745, name: 'Newark' },
+    TEB: { lat: 40.8501, lon: -74.0608, name: 'Teterboro' },
+    ISP: { lat: 40.7952, lon: -73.1002, name: 'Islip' },
+    HPN: { lat: 41.0670, lon: -73.7076, name: 'White Plains' },
+    FRG: { lat: 40.7288, lon: -73.4134, name: 'Farmingdale' }
+  };
+
+  const ROUTE_KEY = 'desk.routes.v1';
+  const ROUTE_TTL = 12 * 3600 * 1000;
+
+  let map = null, inited = false, active = false;
+  let srcIndex = +(localStorage.getItem('desk.adsb.src') || 0) % SOURCES.length;
+  let pollTimer = null, rafId = 0, lastOk = 0, lastFrameTrail = 0;
+  let filter = 'all', selected = null, lastInteract = 0;
+  const planes = new Map(); // hex -> state
+  let routes = loadRoutes();
+  const routeQueue = new Set();
+  let routeBusy = false;
+
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- geo helpers ----------
+  const R2D = 180 / Math.PI, D2R = Math.PI / 180;
+  function distNm(a, b) {
+    const dLat = (b.lat - a.lat) * D2R, dLon = (b.lon - a.lon) * D2R;
+    const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * D2R) * Math.cos(b.lat * D2R) * Math.sin(dLon / 2) ** 2;
+    return 3440.065 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+  }
+  function bearing(a, b) {
+    const y = Math.sin((b.lon - a.lon) * D2R) * Math.cos(b.lat * D2R);
+    const x = Math.cos(a.lat * D2R) * Math.sin(b.lat * D2R) - Math.sin(a.lat * D2R) * Math.cos(b.lat * D2R) * Math.cos((b.lon - a.lon) * D2R);
+    return (Math.atan2(y, x) * R2D + 360) % 360;
+  }
+  function angDiff(a, b) { const d = Math.abs(((a - b) % 360 + 540) % 360 - 180); return d; }
+  function project(lat, lon, trk, nm) {
+    return { lat: lat + (nm * Math.cos(trk * D2R)) / 60, lon: lon + (nm * Math.sin(trk * D2R)) / (60 * Math.cos(lat * D2R)) };
+  }
+
+  // ---------- parsing ----------
+  function parseReadsb(j) {
+    const now = Date.now();
+    return (j.ac || j.aircraft || []).filter((a) => a.lat != null && a.lon != null).map((a) => ({
+      hex: a.hex,
+      callsign: (a.flight || '').trim(),
+      lat: a.lat, lon: a.lon,
+      alt: a.alt_baro === 'ground' ? 0 : (typeof a.alt_baro === 'number' ? a.alt_baro : (a.alt_geom || 0)),
+      ground: a.alt_baro === 'ground',
+      gs: a.gs || 0,
+      track: a.track != null ? a.track : (a.true_heading != null ? a.true_heading : 0),
+      rate: a.baro_rate != null ? a.baro_rate : (a.geom_rate || 0),
+      type: a.t || '', reg: a.r || '', desc: a.desc || '',
+      t: now - (a.seen_pos || 0) * 1000
+    }));
+  }
+  function parseOpenSky(j) {
+    return (j.states || []).filter((s) => s[5] != null && s[6] != null).map((s) => ({
+      hex: s[0], callsign: (s[1] || '').trim(), lat: s[6], lon: s[5],
+      alt: s[8] ? 0 : Math.round((s[7] || s[13] || 0) * 3.28084), ground: !!s[8],
+      gs: (s[9] || 0) * 1.94384, track: s[10] || 0, rate: (s[11] || 0) * 196.85,
+      type: '', reg: '', desc: '', t: (s[3] || s[4]) * 1000
+    }));
+  }
+
+  // ---------- routes (origin/destination) ----------
+  function loadRoutes() { try { return JSON.parse(localStorage.getItem(ROUTE_KEY)) || {}; } catch (e) { return {}; } }
+  function saveRoutes() {
+    const now = Date.now();
+    Object.keys(routes).forEach((k) => { if (now - routes[k].ts > ROUTE_TTL) delete routes[k]; });
+    try { localStorage.setItem(ROUTE_KEY, JSON.stringify(routes)); } catch (e) { routes = {}; }
+  }
+  function routeFor(cs) { const r = routes[cs]; return r && Date.now() - r.ts < ROUTE_TTL ? r : null; }
+
+  async function lookupRoutes() {
+    if (routeBusy || !routeQueue.size) return;
+    routeBusy = true;
+    const batch = [...routeQueue].slice(0, 30);
+    batch.forEach((cs) => routeQueue.delete(cs));
+    // 1) adsb.lol routeset (batched)
+    let done = false;
+    try {
+      const body = { planes: batch.map((cs) => { const p = [...planes.values()].find((x) => x.callsign === cs); return { callsign: cs, lat: p ? p.lat : JFK.lat, lng: p ? p.lon : JFK.lon }; }) };
+      const res = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (res.ok) {
+        const arr = await res.json();
+        const seen = new Set();
+        (Array.isArray(arr) ? arr : []).forEach((r) => {
+          const cs = (r.callsign || '').trim();
+          if (!cs) return;
+          seen.add(cs);
+          const aps = r._airports || [];
+          if (aps.length >= 2 && r.plausible !== false) {
+            const o = aps[0], d = aps[aps.length - 1];
+            routes[cs] = { ts: Date.now(), from: o.iata || o.icao, fromCity: o.location || o.name || '', to: d.iata || d.icao, toCity: d.location || d.name || '' };
+          } else routes[cs] = { ts: Date.now(), none: true };
+        });
+        batch.forEach((cs) => { if (!seen.has(cs)) routes[cs] = { ts: Date.now(), none: true }; });
+        done = true;
+      }
+    } catch (e) { /* try fallback */ }
+    // 2) adsbdb per-callsign fallback
+    if (!done) {
+      for (const cs of batch.slice(0, 8)) {
+        try {
+          const res = await fetch('https://api.adsbdb.com/v0/callsign/' + encodeURIComponent(cs));
+          const j = await res.json();
+          const fr = j && j.response && j.response.flightroute;
+          if (fr && fr.origin && fr.destination) {
+            routes[cs] = { ts: Date.now(), from: fr.origin.iata_code || fr.origin.icao_code, fromCity: fr.origin.municipality || '', to: fr.destination.iata_code || fr.destination.icao_code, toCity: fr.destination.municipality || '', airline: fr.airline && fr.airline.name };
+          } else routes[cs] = { ts: Date.now(), none: true };
+        } catch (e) { routes[cs] = { ts: Date.now() - ROUTE_TTL + 15 * 60 * 1000, none: true }; }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    saveRoutes();
+    routeBusy = false;
+    classifyAll();
+    renderList();
+    renderDetail();
+    if (routeQueue.size) setTimeout(lookupRoutes, 1500);
+  }
+
+  // ---------- classification ----------
+  // Guess if a plane is arriving at / departing from JFK from its geometry.
+  function heuristic(p) {
+    if (p.ground) return null;
+    let best = null;
+    for (const code in AIRPORTS) {
+      const A = AIRPORTS[code];
+      const d = distNm(p, A);
+      if (d > 40) continue;
+      const toA = bearing(p, A);
+      const dTo = angDiff(p.track, toA);
+      const dFrom = angDiff(p.track, (toA + 180) % 360);
+      if (p.alt < 330 * d + 3500 && p.alt < 14000 && p.rate <= 400 && dTo < (d < 5 ? 70 : 45)) {
+        const s = dTo + d * 1.5 - (p.rate < -300 ? 10 : 0);
+        if (!best || s < best.s) best = { code, kind: 'arr', s };
+      }
+      if (p.alt < 450 * d + 3000 && p.alt < 16000 && p.rate >= -200 && dFrom < 55) {
+        const s = dFrom + d * 1.5 - (p.rate > 500 ? 10 : 0);
+        if (!best || s < best.s) best = { code, kind: 'dep', s };
+      }
+    }
+    return best;
+  }
+  function isJFK(code) { return code === 'JFK' || code === 'KJFK'; }
+  function classify(p) {
+    const r = p.callsign ? routeFor(p.callsign) : null;
+    p.route = r && !r.none ? r : null;
+    if (p.route) {
+      if (isJFK(p.route.to)) return 'arr';
+      if (isJFK(p.route.from)) return 'dep';
+    }
+    const h = heuristic(p);
+    if (h && h.code === 'JFK') {
+      // strong geometric signal near JFK beats a route that says otherwise
+      if (!p.route || distNm(p, JFK) < 8) return h.kind;
+    }
+    return 'other';
+  }
+  function classifyAll() { planes.forEach((p) => { p.kind = classify(p); }); }
+
+  // ---------- fetching ----------
+  async function poll() {
+    let ok = false;
+    for (let i = 0; i < SOURCES.length && !ok; i++) {
+      const src = SOURCES[(srcIndex + i) % SOURCES.length];
+      try {
+        const ctrl = new AbortController();
+        const to = setTimeout(() => ctrl.abort(), 10000);
+        const res = await fetch(src.url(), { cache: 'no-store', signal: ctrl.signal });
+        clearTimeout(to);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const list = src.parse(await res.json());
+        ingest(list);
+        if (i) { srcIndex = (srcIndex + i) % SOURCES.length; localStorage.setItem('desk.adsb.src', srcIndex); }
+        ok = true;
+        lastOk = Date.now();
+        $('f-src').textContent = 'New York · ' + src.name;
+      } catch (e) { /* try next source */ }
+    }
+    updateLive();
+  }
+
+  function ingest(list) {
+    const now = Date.now();
+    const seen = new Set();
+    list.forEach((a) => {
+      if (distNm(a, JFK) * 1.15078 > RADIUS_MI + 2) return;
+      seen.add(a.hex);
+      let p = planes.get(a.hex);
+      if (!p) {
+        p = { ...a, trail: [], off: { lat: 0, lon: 0 }, offT: 0, disp: { lat: a.lat, lon: a.lon } };
+        planes.set(a.hex, p);
+      } else {
+        // keep the drawn position continuous: remember the gap and fade it out
+        const pred = predict(a, now);
+        p.off = { lat: p.disp.lat - pred.lat, lon: p.disp.lon - pred.lon };
+        p.offT = now;
+        Object.assign(p, a);
+      }
+      p.lastSeen = now;
+      p.trail.push([a.lat, a.lon]);
+      if (p.trail.length > 24) p.trail.shift();
+      if (p.callsign && !routeFor(p.callsign)) routeQueue.add(p.callsign);
+    });
+    planes.forEach((p, hex) => { if (!seen.has(hex) && now - p.lastSeen > 45000) removePlane(hex); });
+    classifyAll();
+    renderList();
+    renderDetail();
+    lookupRoutes();
+  }
+
+  function predict(p, now) {
+    if (p.ground || p.gs < 30) return { lat: p.lat, lon: p.lon };
+    const dt = Math.min(Math.max((now - p.t) / 1000, 0), 30);
+    return project(p.lat, p.lon, p.track, (p.gs * dt) / 3600);
+  }
+
+  // ---------- map ----------
+  const PLANE_SVG = (fill, stroke) => `<svg viewBox="0 0 24 24" width="100%" height="100%"><path d="M12 1.5l1.6 7.3 7.9 4.3v2.1l-7.9-2.6-.5 5.6 2.6 2v1.6L12 20.8l-3.7 1v-1.6l2.6-2-.5-5.6-7.9 2.6v-2.1l7.9-4.3z" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/></svg>`;
+
+  function initMap() {
+    map = L.map('f-map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25, inertia: true });
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd', maxZoom: 18,
+      attribution: '&copy; OpenStreetMap &copy; CARTO'
+    }).addTo(map);
+    recenter(false);
+    // range rings
+    [10, 20, 30].forEach((mi) => {
+      L.circle([JFK.lat, JFK.lon], { radius: mi * 1609.34, color: '#2A3A52', weight: 1, dashArray: '3 6', fill: false, interactive: false }).addTo(map);
+      const pt = project(JFK.lat, JFK.lon, 90, mi / 1.15078);
+      L.marker([pt.lat, pt.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="ring-label">${mi} mi</div>`, iconSize: [40, 14], iconAnchor: [-4, 7] }) }).addTo(map);
+    });
+    // airport labels
+    Object.entries(AIRPORTS).forEach(([code, a]) => {
+      if (!['JFK', 'LGA', 'EWR'].includes(code)) return;
+      L.circleMarker([a.lat, a.lon], { radius: code === 'JFK' ? 6 : 4, color: code === 'JFK' ? '#E6ECF4' : '#6F7D92', weight: 2, fillColor: '#0B1018', fillOpacity: 1, interactive: false }).addTo(map);
+      L.marker([a.lat, a.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div class="apt-label ${code === 'JFK' ? '' : 'minor'}">${code}</div>`, iconSize: [40, 16], iconAnchor: [-10, 8] }) }).addTo(map);
+    });
+    map.on('movestart zoomstart', (e) => { if (e.hard !== false) lastInteract = Date.now(); });
+    map.on('click', () => select(null));
+    map.getContainer().addEventListener('touchstart', () => { lastInteract = Date.now(); }, { passive: true });
+  }
+
+  function recenter(animate) {
+    const ne = project(JFK.lat, JFK.lon, 45, RADIUS_NM * 0.98 * Math.SQRT2);
+    const sw = project(JFK.lat, JFK.lon, 225, RADIUS_NM * 0.98 * Math.SQRT2);
+    // fit a square around the 30 mi circle into the map pane
+    map.fitBounds([[sw.lat, sw.lon], [ne.lat, ne.lon]], { animate: !!animate, padding: [10, 10] });
+  }
+
+  function ensureMarker(p) {
+    if (p.marker) return;
+    const icon = L.divIcon({ className: 'plane-hit', iconSize: [44, 44], iconAnchor: [22, 22], html: '<div class="plane" style="left:22px;top:22px"><div class="ico"></div><div class="tag"><b></b><span></span></div></div>' });
+    p.marker = L.marker([p.lat, p.lon], { icon, keyboard: false, riseOnHover: true }).addTo(map);
+    p.marker.on('click', (e) => { L.DomEvent.stopPropagation(e); select(p.hex); });
+    p.line = L.polyline([], { color: OTHER, weight: 2, opacity: 0.55, interactive: false }).addTo(map);
+    p.drawnKey = '';
+  }
+  function removePlane(hex) {
+    const p = planes.get(hex);
+    if (!p) return;
+    if (p.marker) map.removeLayer(p.marker);
+    if (p.line) map.removeLayer(p.line);
+    planes.delete(hex);
+    if (selected === hex) select(null);
+  }
+
+  function shown(p) { return p.kind !== 'other' && (filter === 'all' || filter === p.kind); }
+
+  function styleMarker(p) {
+    const vis = shown(p);
+    const sel = p.hex === selected;
+    const color = !vis ? OTHER : (p.kind === 'arr' ? ARR : DEP);
+    const info = parseCallsign(p.callsign);
+    const key = [vis, sel, color, info.flight, altShort(p)].join('|');
+    const el = p.marker.getElement();
+    if (!el) return;
+    const root = el.firstChild;
+    if (p.drawnKey !== key) {
+      p.drawnKey = key;
+      root.className = 'plane' + (vis ? '' : ' other') + (sel ? ' sel' : '');
+      root.style.color = color;
+      root.querySelector('.ico').innerHTML = PLANE_SVG(sel ? '#FFFFFF' : color, sel ? color : 'rgba(0,0,0,.5)');
+      root.querySelector('.tag b').textContent = info.flight;
+      root.querySelector('.tag span').textContent = altShort(p);
+      p.line.setStyle({ color, opacity: vis ? 0.6 : 0.25 });
+      p.marker.setZIndexOffset(sel ? 1000 : vis ? 100 : 0);
+    }
+    root.querySelector('.ico').style.transform = `rotate(${Math.round(p.track)}deg)`;
+  }
+
+  function frame(ts) {
+    rafId = requestAnimationFrame(frame);
+    if (!active) return;
+    const now = Date.now();
+    const doTrail = ts - lastFrameTrail > 250;
+    if (doTrail) lastFrameTrail = ts;
+    planes.forEach((p) => {
+      ensureMarker(p);
+      const pred = predict(p, now);
+      const k = Math.max(0, 1 - (now - p.offT) / 1500);
+      p.disp = { lat: pred.lat + p.off.lat * k, lon: pred.lon + p.off.lon * k };
+      p.marker.setLatLng([p.disp.lat, p.disp.lon]);
+      styleMarker(p);
+      if (doTrail) p.line.setLatLngs(p.trail.concat([[p.disp.lat, p.disp.lon]]));
+    });
+    if (lastInteract && now - lastInteract > 120000) { lastInteract = 0; recenter(true); }
+  }
+
+  // ---------- list + detail ----------
+  function altShort(p) {
+    if (p.ground) return 'Ground';
+    return p.alt >= 10000 ? (p.alt / 1000).toFixed(1) + 'k ft' : Math.round(p.alt).toLocaleString('en-US') + ' ft';
+  }
+  function routeText(p) {
+    if (p.route) return p.route.from + ' → ' + p.route.to;
+    return p.kind === 'arr' ? '→ JFK' : p.kind === 'dep' ? 'JFK →' : '';
+  }
+
+  function renderList() {
+    if (!inited) return;
+    const all = [...planes.values()];
+    const jfk = all.filter((p) => p.kind !== 'other');
+    const nArr = jfk.filter((p) => p.kind === 'arr').length;
+    $('f-counts').textContent = `${nArr} arriving · ${jfk.length - nArr} departing` + (all.length ? ` · ${all.length - jfk.length} other` : '');
+    const rows = jfk.filter(shown).sort((a, b) => distNm(a, JFK) - distNm(b, JFK));
+    const box = $('f-list');
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty">${lastOk ? 'No JFK traffic right now' + (filter !== 'all' ? ' for this filter' : '') + '.' : 'Waiting for live data…'}</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    rows.forEach((p) => {
+      const info = parseCallsign(p.callsign);
+      const b = document.createElement('button');
+      b.className = 'row' + (p.hex === selected ? ' sel' : '');
+      b.setAttribute('aria-pressed', p.hex === selected);
+      b.innerHTML = `<span class="badge" aria-hidden="true"></span>
+        <span class="row-mid"><span class="row-flight"></span><span class="row-air"></span></span>
+        <span class="row-right"><span class="row-route"></span><span class="row-alt"></span></span>`;
+      const badge = b.querySelector('.badge');
+      badge.style.background = info.bg; badge.style.color = info.fg; badge.textContent = info.code;
+      const st = document.createElement('span'); st.className = 'st'; st.style.background = p.kind === 'arr' ? ARR : DEP; badge.appendChild(st);
+      b.querySelector('.row-flight').textContent = info.flight;
+      b.querySelector('.row-air').textContent = info.airline || (p.route && p.route.airline) || p.type || 'Unknown airline';
+      b.querySelector('.row-route').textContent = routeText(p);
+      b.querySelector('.row-alt').textContent = altShort(p);
+      b.addEventListener('click', () => select(p.hex === selected ? null : p.hex, true));
+      frag.appendChild(b);
+    });
+    box.replaceChildren(frag);
+  }
+
+  function select(hex, pan) {
+    selected = hex;
+    planes.forEach((p) => { p.drawnKey = ''; });
+    renderList();
+    renderDetail();
+    const p = hex && planes.get(hex);
+    if (p && pan && map) {
+      const pt = map.latLngToContainerPoint([p.disp.lat, p.disp.lon]);
+      const s = map.getSize();
+      if (pt.x < 40 || pt.y < 90 || pt.x > s.x - 40 || pt.y > s.y - 40) map.panTo([p.disp.lat, p.disp.lon]);
+    }
+  }
+
+  function renderDetail() {
+    const box = $('f-detail');
+    const p = selected && planes.get(selected);
+    if (!p) { box.hidden = true; return; }
+    const info = parseCallsign(p.callsign);
+    const color = p.kind === 'arr' ? ARR : p.kind === 'dep' ? DEP : OTHER;
+    const status = p.kind === 'arr' ? 'Arriving JFK' : p.kind === 'dep' ? 'Departed JFK' : 'Not JFK';
+    const r = p.route;
+    const from = r ? r.from : (p.kind === 'dep' ? 'JFK' : '—');
+    const to = r ? r.to : (p.kind === 'arr' ? 'JFK' : '—');
+    const fromCity = r ? r.fromCity : (p.kind === 'dep' ? 'New York' : 'Unknown');
+    const toCity = r ? r.toCity : (p.kind === 'arr' ? 'New York' : 'Unknown');
+    const vr = Math.round(p.rate / 50) * 50;
+    const wasOpen = !box.hidden && box.dataset.hex === p.hex;
+    box.dataset.hex = p.hex;
+    box.innerHTML = `
+      <button class="d-close" aria-label="Close details"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="#E6ECF4" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <div class="d-head">
+        <div class="d-id"><span class="badge lg" aria-hidden="true"></span><div><span class="d-flight"></span><span class="d-air"></span></div></div>
+        <span class="d-status"></span>
+      </div>
+      <div class="d-route">
+        <div><b class="r-from"></b><span class="r-fromc"></span></div>
+        <svg aria-hidden="true" width="60" height="12" viewBox="0 0 60 12"><path d="M2 6h52M48 1l6 5-6 5" stroke="#55657C" stroke-width="1.6" fill="none"/></svg>
+        <div><b class="r-to"></b><span class="r-toc"></span></div>
+      </div>
+      <div class="d-grid">
+        <div><span>Altitude</span><span class="g-alt"></span></div>
+        <div><span>Speed</span><span class="g-spd"></span></div>
+        <div><span>Aircraft</span><span class="g-type"></span></div>
+        <div><span>Vertical</span><span class="g-vr"></span></div>
+        <div><span>From JFK</span><span class="g-dist"></span></div>
+        <div><span>Reg.</span><span class="g-reg"></span></div>
+      </div>`;
+    if (wasOpen) box.style.animation = 'none'; else box.style.animation = '';
+    const badge = box.querySelector('.badge');
+    badge.style.background = info.bg; badge.style.color = info.fg; badge.textContent = info.code;
+    box.querySelector('.d-flight').textContent = info.flight;
+    box.querySelector('.d-air').textContent = info.airline || (r && r.airline) || p.desc || 'Unknown airline';
+    const st = box.querySelector('.d-status'); st.textContent = status; st.style.background = color;
+    box.querySelector('.r-from').textContent = from;
+    box.querySelector('.r-fromc').textContent = fromCity || '';
+    box.querySelector('.r-to').textContent = to;
+    box.querySelector('.r-toc').textContent = toCity || '';
+    box.querySelector('.g-alt').textContent = p.ground ? 'Ground' : Math.round(p.alt).toLocaleString('en-US') + ' ft';
+    box.querySelector('.g-spd').textContent = Math.round(p.gs) + ' kt';
+    box.querySelector('.g-type').textContent = p.type || '—';
+    box.querySelector('.g-vr').textContent = (vr > 0 ? '↑ ' : vr < 0 ? '↓ ' : '') + Math.abs(vr).toLocaleString('en-US') + ' fpm';
+    box.querySelector('.g-dist').textContent = (distNm(p, JFK) * 1.15078).toFixed(1) + ' mi';
+    box.querySelector('.g-reg').textContent = p.reg || '—';
+    box.querySelector('.d-close').addEventListener('click', () => select(null));
+    box.hidden = false;
+  }
+
+  function updateLive() {
+    const live = document.querySelector('#page-flights .live');
+    const stale = !lastOk || Date.now() - lastOk > 60000;
+    live.classList.toggle('stale', stale);
+    $('f-live').textContent = stale ? (lastOk ? 'Reconnecting…' : 'Connecting…') : 'Live · 30 mi';
+    if (!lastOk && !planes.size) $('f-list').innerHTML = '<div class="empty">Waiting for live data… If this stays, the free ADS-B feeds may be busy. It will keep retrying.</div>';
+  }
+
+  function tickClock() {
+    $('f-time').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+  }
+
+  // ---------- lifecycle ----------
+  function init() {
+    if (inited) return;
+    inited = true;
+    initMap();
+    document.querySelectorAll('#page-flights .seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        filter = b.dataset.f;
+        document.querySelectorAll('#page-flights .seg button').forEach((x) => x.setAttribute('aria-pressed', x === b));
+        planes.forEach((p) => { p.drawnKey = ''; });
+        renderList();
+      });
+    });
+    tickClock();
+    setInterval(tickClock, 5000);
+    rafId = requestAnimationFrame(frame);
+  }
+
+  function start() {
+    init();
+    active = true;
+    setTimeout(() => { map.invalidateSize(); if (!lastInteract) recenter(false); }, 0);
+    clearInterval(pollTimer);
+    poll();
+    pollTimer = setInterval(() => { if (!document.hidden) poll(); }, REFRESH_MS);
+  }
+  function stop() {
+    active = false;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  window.FlightsPage = { start, stop, _heuristic: heuristic, _parseReadsb: parseReadsb };
+})();
