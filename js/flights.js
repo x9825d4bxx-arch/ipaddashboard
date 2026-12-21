@@ -322,6 +322,20 @@
     return p.kind === 'arr' ? '→ JFK' : p.kind === 'dep' ? 'JFK →' : '';
   }
 
+  // Real airline logo (pics.avs.io, free, no key) on a white tile; falls back to the colour + code badge.
+  const logoOK = new Set(), logoBad = new Set();
+  function fillBadge(badge, info) {
+    badge.style.background = info.bg; badge.style.color = info.fg; badge.textContent = info.code;
+    if (!info.iata || logoBad.has(info.iata)) return;
+    const img = new Image();
+    img.onerror = () => logoBad.add(info.iata);
+    if (logoOK.has(info.iata)) { img.alt = ''; img.className = 'logo'; img.src = `https://pics.avs.io/120/120/${encodeURIComponent(info.iata)}.png`; badge.style.background = '#FFFFFF'; badge.textContent = ''; badge.prepend(img); return; }
+    img.alt = '';
+    img.className = 'logo';
+    img.onload = () => { logoOK.add(info.iata); badge.style.background = '#FFFFFF'; badge.firstChild && badge.firstChild.nodeType === 3 && badge.removeChild(badge.firstChild); badge.prepend(img); };
+    img.src = `https://pics.avs.io/120/120/${encodeURIComponent(info.iata)}.png`;
+  }
+
   function renderList() {
     if (!inited) return;
     const all = [...planes.values()];
@@ -344,7 +358,7 @@
         <span class="row-mid"><span class="row-flight"></span><span class="row-air"></span></span>
         <span class="row-right"><span class="row-route"></span><span class="row-alt"></span></span>`;
       const badge = b.querySelector('.badge');
-      badge.style.background = info.bg; badge.style.color = info.fg; badge.textContent = info.code;
+      fillBadge(badge, info);
       const st = document.createElement('span'); st.className = 'st'; st.style.background = p.kind === 'arr' ? ARR : DEP; badge.appendChild(st);
       b.querySelector('.row-flight').textContent = info.flight;
       b.querySelector('.row-air').textContent = info.airline || (p.route && p.route.airline) || p.type || 'Unknown airline';
@@ -404,8 +418,7 @@
         <div><span>Reg.</span><span class="g-reg"></span></div>
       </div>`;
     if (wasOpen) box.style.animation = 'none'; else box.style.animation = '';
-    const badge = box.querySelector('.badge');
-    badge.style.background = info.bg; badge.style.color = info.fg; badge.textContent = info.code;
+    fillBadge(box.querySelector('.badge'), info);
     box.querySelector('.d-flight').textContent = info.flight;
     box.querySelector('.d-air').textContent = info.airline || (r && r.airline) || p.desc || 'Unknown airline';
     const st = box.querySelector('.d-status'); st.textContent = status; st.style.background = color;
