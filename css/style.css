@@ -211,3 +211,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .d-follow { min-height: 48px; border-radius: 14px; border: 1px solid #2C3B52; background: #16202F; color: #E6ECF4; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .d-follow.on { background: #E6ECF4; color: #06090E; border-color: #E6ECF4; }
+.f-left { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.f-home { pointer-events: auto; min-height: 44px; padding: 0 16px; border-radius: 14px; border: 1px solid #2C3B52; background: rgba(10,15,23,.86); color: #E6ECF4; font: 700 15px var(--mono); display: flex; align-items: center; gap: 8px; }

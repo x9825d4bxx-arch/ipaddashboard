@@ -258,9 +258,10 @@
   }
 
   function recenter(animate) {
-    const ne = project(JFK.lat, JFK.lon, 45, RADIUS_NM * 0.98 * Math.SQRT2);
-    const sw = project(JFK.lat, JFK.lon, 225, RADIUS_NM * 0.98 * Math.SQRT2);
-    // fit a square around the 30 mi circle into the map pane
+    const VIEW_NM = 10 / 1.15078; // default view: JFK in the middle, 10 miles out
+    const ne = project(JFK.lat, JFK.lon, 45, VIEW_NM * Math.SQRT2);
+    const sw = project(JFK.lat, JFK.lon, 225, VIEW_NM * Math.SQRT2);
+    // fit a square around the 10 mi circle into the map pane
     map.fitBounds([[sw.lat, sw.lon], [ne.lat, ne.lon]], { animate: !!animate, padding: [10, 10] });
   }
 
@@ -615,6 +616,7 @@
         renderList();
       });
     });
+    $('f-home').addEventListener('click', () => { stopFollow(); lastInteract = 0; recenter(true); });
     tickClock();
     setInterval(tickClock, 5000);
     rafId = requestAnimationFrame(frame);
