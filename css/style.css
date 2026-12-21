@@ -152,6 +152,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .row-mid { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .row-flight { font: 700 19px var(--mono); }
 .row-air { font-size: 14px; color: #9AA7BA; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-model, .d-model { font-size: 12px; color: #7E8BA0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-model { font-size: 13px; }
 .row-right { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; white-space: nowrap; }
 .row-route { font: 500 15px var(--mono); }
 .row-alt { font-size: 13px; color: #9AA7BA; }
