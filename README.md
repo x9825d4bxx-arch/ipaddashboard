@@ -28,7 +28,7 @@ Switch pages with the round button at the bottom-right.
 
 - Keeps the screen awake (Screen Wake Lock) while open.
 - Checks `version.txt` every 15 min and reloads itself when it changes, so a new push shows up on its own.
-  Bump the number in `version.txt` when you change something.
+  When you change something, bump the number in `version.txt` and the `?v=` numbers in `index.html` to match.
 - Reloads once a day at 03:30 to stay fresh.
 
 ## Hosting (GitHub Pages)
