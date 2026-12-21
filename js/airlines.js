@@ -94,6 +94,7 @@ window.AIRLINES = {
   HKE: ['UO', 'HK Express', '#6C2C91', '#FFFFFF'],
   CRK: ['HX', 'Hong Kong Airlines', '#C8102E', '#F2C14E'],
   AHK: ['LD', 'Air Hong Kong', '#006564', '#FFFFFF'],
+  HGB: ['HB', 'Greater Bay Airlines', '#1E3A5F', '#FFFFFF'],
   AMU: ['NX', 'Air Macau', '#D7192D', '#FFFFFF'],
   CSZ: ['ZH', 'Shenzhen Airlines', '#C8102E', '#FFFFFF'],
   CSH: ['FM', 'Shanghai Airlines', '#C8102E', '#FFFFFF'],
