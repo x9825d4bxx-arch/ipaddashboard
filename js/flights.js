@@ -19,6 +19,16 @@
   if (PROXY) SOURCES.push({ name: 'adsb.lol', url: () => `${PROXY}/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb });
   SOURCES.push({ name: 'adsb.lol', url: () => `https://api.adsb.lol/v2/point/${JFK.lat}/${JFK.lon}/${RADIUS_NM + 2}`, parse: parseReadsb });
 
+  // Extra feeds merged in on top of the main one, per home airport (adsb.lol is thin around Hong Kong).
+  // Both go through the proxy. OpenSky's free tier is a few hundred requests a day, so it is polled slowly.
+  const EXTRA = {
+    HKG: [
+      { name: 'adsb.fi', every: REFRESH_MS, url: () => `${PROXY}/fi/v2/lat/${JFK.lat}/lon/${JFK.lon}/dist/${RADIUS_NM + 2}`, parse: parseReadsb },
+      { name: 'OpenSky', every: 240000, keep: 300000, url: () => `${PROXY}/opensky/states/all?lamin=${(JFK.lat - 0.45).toFixed(2)}&lomin=${(JFK.lon - 0.5).toFixed(2)}&lamax=${(JFK.lat + 0.45).toFixed(2)}&lomax=${(JFK.lon + 0.5).toFixed(2)}`, parse: parseOpenSky }
+    ]
+  };
+  const extraState = {}; // name -> { at, list }
+
   // Home airports the page can centre on. `airports` are the fields nearby, used to tell which field a plane is using.
   const SITES = {
     JFK: {
@@ -121,8 +131,8 @@
           const j = await res.json();
           const fr = j && j.response && j.response.flightroute;
           if (fr && fr.origin && fr.destination) {
-            routes[cs] = { ts: Date.now(), from: fr.origin.iata_code || fr.origin.icao_code, fromCity: fr.origin.municipality || '', to: fr.destination.iata_code || fr.destination.icao_code, toCity: fr.destination.municipality || '', airline: fr.airline && fr.airline.name, fromLat: fr.origin.latitude, fromLon: fr.origin.longitude, toLat: fr.destination.latitude, toLon: fr.destination.longitude };
-          } else routes[cs] = { ts: Date.now(), none: true };
+            routes[cs] = { ts: Date.now(), alIata: fr.airline && fr.airline.iata, from: fr.origin.iata_code || fr.origin.icao_code, fromCity: fr.origin.municipality || '', to: fr.destination.iata_code || fr.destination.icao_code, toCity: fr.destination.municipality || '', airline: fr.airline && fr.airline.name, fromLat: fr.origin.latitude, fromLon: fr.origin.longitude, toLat: fr.destination.latitude, toLon: fr.destination.longitude };
+          } else routes[cs] = { ts: Date.now(), none: true, alIata: fr && fr.airline && fr.airline.iata, airline: fr && fr.airline && fr.airline.name };
         } catch (e) { routes[cs] = { ts: Date.now() - ROUTE_TTL + 15 * 60 * 1000, none: true }; }
         await new Promise((r) => setTimeout(r, 300));
       }
@@ -194,15 +204,57 @@
             if (r2.ok) list.push(...parseReadsb(await r2.json()));
           } catch (e) { /* keep last known */ }
         }
+        const used = [src.name];
+        if (PROXY && EXTRA[site]) {
+          const extra = await fetchExtras(EXTRA[site]);
+          extra.forEach(([name, l]) => { if (l.length) used.push(name); list.push(...l); });
+        }
         if (site !== SITE.code) return; // home airport changed while this was loading
-        ingest(list);
+        ingest(mergeByHex(list));
         if (i) { srcIndex = (srcIndex + i) % SOURCES.length; }
         ok = true;
         lastOk = Date.now();
-        $('f-src').textContent = SITE.city + ' · ' + src.name;
+        $('f-src').textContent = SITE.city + ' · ' + used.join(' + ');
       } catch (e) { /* try next source */ }
     }
     updateLive();
+  }
+
+  async function fetchExtras(srcs) {
+    const now = Date.now();
+    return Promise.all(srcs.map(async (x) => {
+      const st = extraState[x.name] || (extraState[x.name] = { at: 0, list: [] });
+      if (now - st.at >= x.every - 1000 && !st.busy) {
+        st.busy = true;
+        try {
+          const ctrl = new AbortController();
+          const to = setTimeout(() => ctrl.abort(), 8000);
+          const res = await fetch(x.url(), { cache: 'no-store', signal: ctrl.signal });
+          clearTimeout(to);
+          if (res.ok) { st.list = x.parse(await res.json()).map((a) => ({ ...a, keep: x.keep || 0 })); st.at = now; }
+          else st.at = now - x.every + 60000; // back off a minute on errors / rate limits
+        } catch (e) { st.at = now - x.every + 60000; }
+        st.busy = false;
+      }
+      const keep = x.keep || x.every * 2;
+      return [x.name, st.list.filter((a) => now - a.t < keep)];
+    }));
+  }
+
+  // One entry per plane: the freshest position wins, missing details are filled from the others.
+  function mergeByHex(list) {
+    const by = new Map();
+    list.forEach((a) => {
+      if (!a.hex) return;
+      const hex = a.hex.toLowerCase().replace(/^~/, '');
+      const b = by.get(hex);
+      if (!b) { by.set(hex, { ...a, hex }); return; }
+      const fresh = a.t > b.t ? { ...a, hex } : b, other = fresh === b ? a : b;
+      ['callsign', 'type', 'reg', 'desc'].forEach((k) => { if (!fresh[k] && other[k]) fresh[k] = other[k]; });
+      fresh.keep = Math.min(a.keep || 0, b.keep || 0);
+      by.set(hex, fresh);
+    });
+    return [...by.values()];
   }
 
   function ingest(list) {
@@ -229,6 +281,7 @@
       if (follow && a.hex === follow.hex) followAddPoint(a);
     });
     planes.forEach((p, hex) => { if (!seen.has(hex) && now - p.lastSeen > 45000) removePlane(hex); });
+    planes.forEach((p, hex) => { if (seen.has(hex) && p.keep && now - p.t > p.keep) removePlane(hex); });
     classifyAll();
     renderList();
     renderDetail();
@@ -237,7 +290,7 @@
 
   function predict(p, now) {
     if (p.ground || p.gs < 30) return { lat: p.lat, lon: p.lon };
-    const dt = Math.min(Math.max((now - p.t) / 1000, 0), 30);
+    const dt = Math.min(Math.max((now - p.t) / 1000, 0), p.keep ? 300 : 30);
     return project(p.lat, p.lon, p.track, (p.gs * dt) / 3600);
   }
 
@@ -311,7 +364,7 @@
     const vis = shown(p);
     const sel = p.hex === selected;
     const color = !vis ? OTHER : kindColor(p);
-    const info = parseCallsign(p.callsign);
+    const info = airlineInfo(p);
     const key = [vis, sel, color, p.ground, info.flight, p.type, altShort(p)].join('|');
     const el = p.marker.getElement();
     if (!el) return;
@@ -485,6 +538,19 @@
 
   // Real airline logo (pics.avs.io, free, no key) on a white tile; falls back to the colour + code badge.
   const logoOK = new Set(), logoBad = new Set();
+  function airlineInfo(p) {
+    const info = parseCallsign(p.callsign);
+    if (!info.iata && info.icao) {
+      const r = routes[p.callsign];
+      if (r && r.alIata) {
+        info.iata = r.alIata; info.code = r.alIata;
+        info.airline = info.airline || r.airline || '';
+        info.flight = info.flight.replace(info.icao, r.alIata);
+      }
+    }
+    return info;
+  }
+
   function fillBadge(badge, info) {
     badge.style.background = info.bg; badge.style.color = info.fg; badge.textContent = info.code;
     if (!info.iata || logoBad.has(info.iata)) return;
@@ -512,7 +578,7 @@
     }
     const frag = document.createDocumentFragment();
     rows.forEach((p) => {
-      const info = parseCallsign(p.callsign);
+      const info = airlineInfo(p);
       const b = document.createElement('button');
       b.className = 'row' + (p.hex === selected ? ' sel' : '');
       b.setAttribute('aria-pressed', p.hex === selected);
@@ -551,7 +617,7 @@
     const box = $('f-detail');
     const p = selected && planes.get(selected);
     if (!p) { box.hidden = true; return; }
-    const info = parseCallsign(p.callsign);
+    const info = airlineInfo(p);
     const color = kindColor(p);
     const status = p.ground ? 'On ground' : p.kind === 'arr' ? 'Arriving ' + SITE.code : p.kind === 'dep' ? 'Departed ' + SITE.code : 'In flight';
     const r = p.route;

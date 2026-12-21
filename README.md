@@ -51,6 +51,9 @@ now needs an API key; OpenSky, adsb.fi and public CORS proxies are blocked or ne
 3. **Edit code** → replace everything with `proxy/worker.js` from this repo → Deploy.
 4. Copy the Worker URL (like `https://desk-adsb.<you>.workers.dev`) into `adsbProxy` in `js/config.js`, and bump `version.txt`.
 
+When `proxy/worker.js` changes (e.g. the Hong Kong page added adsb.fi and OpenSky), paste the new file into the Worker again and Deploy.
+Around Hong Kong the page merges adsb.lol + adsb.fi + OpenSky (OpenSky polled every 4 min: its free anonymous tier allows only a few hundred requests a day).
+
 Free plan: 100,000 requests/day; the dashboard uses about 6,000/day if left on the JFK page 24 h.
 
 ## Install on the iPad
