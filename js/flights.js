@@ -320,7 +320,8 @@
       p.disp = { lat: pred.lat + p.off.lat * k, lon: pred.lon + p.off.lon * k };
       p.marker.setLatLng([p.disp.lat, p.disp.lon]);
       styleMarker(p);
-      if (doTrail) p.line.setLatLngs(follow && follow.hex === p.hex ? [] : p.trail.concat([[p.disp.lat, p.disp.lon]]));
+      // trails only for the followed plane (drawn by follow mode)
+      if (doTrail && p.line.getLatLngs().length) p.line.setLatLngs([]);
     });
     if (follow) {
       const fp = planes.get(follow.hex);
