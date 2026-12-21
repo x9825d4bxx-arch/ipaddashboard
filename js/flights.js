@@ -6,7 +6,7 @@
   const RADIUS_MI = 30;
   const RADIUS_NM = 26; // 30 statute miles
   const REFRESH_MS = 15000;
-  const ARR = '#F5B544', DEP = '#4FD1E8', FLY = '#C9D3E0', OTHER = '#5B6678';
+  const ARR = '#F5B544', DEP = '#4FD1E8', FLY = '#C9D3E0', GND = '#9C8CF0', OTHER = '#5B6678';
 
   // Free ADS-B feeds that allow browser (CORS) requests. Tried in order; the
   // first one that works is remembered.
@@ -271,21 +271,21 @@
   }
 
   // All = every airborne flight in the area; Arrivals/Departures = JFK only.
-  function shown(p) { return filter === 'all' ? !p.ground : p.kind === filter; }
-  function kindColor(p) { return p.kind === 'arr' ? ARR : p.kind === 'dep' ? DEP : FLY; }
+  function shown(p) { return filter === 'all' || p.kind === filter; }
+  function kindColor(p) { return p.ground ? GND : p.kind === 'arr' ? ARR : p.kind === 'dep' ? DEP : FLY; }
 
   function styleMarker(p) {
     const vis = shown(p);
     const sel = p.hex === selected;
     const color = !vis ? OTHER : kindColor(p);
     const info = parseCallsign(p.callsign);
-    const key = [vis, sel, color, info.flight, altShort(p)].join('|');
+    const key = [vis, sel, color, p.ground, info.flight, altShort(p)].join('|');
     const el = p.marker.getElement();
     if (!el) return;
     const root = el.firstChild;
     if (p.drawnKey !== key) {
       p.drawnKey = key;
-      root.className = 'plane' + (vis ? '' : ' other') + (sel ? ' sel' : '');
+      root.className = 'plane' + (vis ? '' : ' other') + (p.ground && !sel ? ' gnd' : '') + (sel ? ' sel' : '');
       root.style.color = color;
       root.querySelector('.ico').innerHTML = PLANE_SVG(sel ? '#FFFFFF' : color, sel ? color : 'rgba(0,0,0,.5)');
       root.querySelector('.tag b').textContent = info.flight;
@@ -344,8 +344,8 @@
     const air = all.filter((p) => !p.ground);
     const nArr = all.filter((p) => p.kind === 'arr').length;
     const nDep = all.filter((p) => p.kind === 'dep').length;
-    $('f-counts').textContent = `${air.length} in the air · JFK ${nArr} in · ${nDep} out`;
-    const rows = all.filter(shown).sort((a, b) => distNm(a, JFK) - distNm(b, JFK));
+    $('f-counts').textContent = `${air.length} flying · ${all.length - air.length} on ground · JFK ${nArr} in / ${nDep} out`;
+    const rows = all.filter(shown).sort((a, b) => (a.ground - b.ground) || (distNm(a, JFK) - distNm(b, JFK)));
     const box = $('f-list');
     if (!rows.length) {
       box.innerHTML = `<div class="empty">${lastOk ? (filter === 'all' ? 'No flights in the area right now.' : 'No JFK ' + (filter === 'arr' ? 'arrivals' : 'departures') + ' right now.') : 'Waiting for live data…'}</div>`;
@@ -392,7 +392,7 @@
     if (!p) { box.hidden = true; return; }
     const info = parseCallsign(p.callsign);
     const color = kindColor(p);
-    const status = p.kind === 'arr' ? 'Arriving JFK' : p.kind === 'dep' ? 'Departed JFK' : p.ground ? 'On ground' : 'In flight';
+    const status = p.ground ? 'On ground' : p.kind === 'arr' ? 'Arriving JFK' : p.kind === 'dep' ? 'Departed JFK' : 'In flight';
     const r = p.route;
     const from = r ? r.from : (p.kind === 'dep' ? 'JFK' : '—');
     const to = r ? r.to : (p.kind === 'arr' ? 'JFK' : '—');
