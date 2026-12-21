@@ -279,7 +279,7 @@
     const sel = p.hex === selected;
     const color = !vis ? OTHER : kindColor(p);
     const info = parseCallsign(p.callsign);
-    const key = [vis, sel, color, p.ground, info.flight, altShort(p)].join('|');
+    const key = [vis, sel, color, p.ground, info.flight, p.type, altShort(p)].join('|');
     const el = p.marker.getElement();
     if (!el) return;
     const root = el.firstChild;
@@ -289,7 +289,7 @@
       root.style.color = color;
       root.querySelector('.ico').innerHTML = PLANE_SVG(sel ? '#FFFFFF' : color, sel ? color : 'rgba(0,0,0,.5)');
       root.querySelector('.tag b').textContent = info.flight;
-      root.querySelector('.tag span').textContent = altShort(p);
+      root.querySelector('.tag span').textContent = [p.type, altShort(p)].filter(Boolean).join(' · ');
       p.line.setStyle({ color, opacity: vis ? 0.6 : 0.25 });
       p.marker.setZIndexOffset(sel ? 1000 : vis ? 100 : 0);
     }
@@ -358,13 +358,14 @@
       b.className = 'row' + (p.hex === selected ? ' sel' : '');
       b.setAttribute('aria-pressed', p.hex === selected);
       b.innerHTML = `<span class="badge" aria-hidden="true"></span>
-        <span class="row-mid"><span class="row-flight"></span><span class="row-air"></span></span>
+        <span class="row-mid"><span class="row-flight"></span><span class="row-air"></span><span class="row-model"></span></span>
         <span class="row-right"><span class="row-route"></span><span class="row-alt"></span></span>`;
       const badge = b.querySelector('.badge');
       fillBadge(badge, info);
       const st = document.createElement('span'); st.className = 'st'; st.style.background = kindColor(p); badge.appendChild(st);
       b.querySelector('.row-flight').textContent = info.flight;
       b.querySelector('.row-air').textContent = info.airline || (p.route && p.route.airline) || p.type || 'Unknown airline';
+      b.querySelector('.row-model').textContent = aircraftName(p.type, p.desc);
       b.querySelector('.row-route').textContent = routeText(p);
       b.querySelector('.row-alt').textContent = altShort(p);
       b.addEventListener('click', () => select(p.hex === selected ? null : p.hex, true));
@@ -404,7 +405,7 @@
     box.innerHTML = `
       <button class="d-close" aria-label="Close details"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="#E6ECF4" stroke-width="2" stroke-linecap="round"/></svg></button>
       <div class="d-head">
-        <div class="d-id"><span class="badge lg" aria-hidden="true"></span><div><span class="d-flight"></span><span class="d-air"></span></div></div>
+        <div class="d-id"><span class="badge lg" aria-hidden="true"></span><div><span class="d-flight"></span><span class="d-air"></span><span class="d-model"></span></div></div>
         <span class="d-status"></span>
       </div>
       <div class="d-route">
@@ -432,6 +433,7 @@
     box.querySelector('.g-alt').textContent = p.ground ? 'Ground' : Math.round(p.alt).toLocaleString('en-US') + ' ft';
     box.querySelector('.g-spd').textContent = Math.round(p.gs) + ' kt';
     box.querySelector('.g-type').textContent = p.type || '—';
+    box.querySelector('.d-model').textContent = aircraftName(p.type, p.desc);
     box.querySelector('.g-vr').textContent = (vr > 0 ? '↑ ' : vr < 0 ? '↓ ' : '') + Math.abs(vr).toLocaleString('en-US') + ' fpm';
     box.querySelector('.g-dist').textContent = (distNm(p, JFK) * 1.15078).toFixed(1) + ' mi';
     box.querySelector('.g-reg').textContent = p.reg || '—';
