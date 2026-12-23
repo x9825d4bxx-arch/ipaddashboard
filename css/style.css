@@ -127,7 +127,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .fab-menu button[aria-current="page"] { background: rgba(255,255,255,.09); }
 
 /* ---------- Flights page ---------- */
-#page-flights { display: flex; background: #06090E; color: #E6ECF4; }
+#page-flights { display: flex; background: #06090E; color: #E6ECF4; overflow: hidden; }
+.f-side { transition: margin-left .32s cubic-bezier(.3,.7,.2,1); }
+#page-flights.collapsed .f-side { margin-left: -361px; }
+.f-row { display: flex; align-items: center; gap: 8px; }
+.f-toggle { pointer-events: auto; width: 44px; height: 44px; border-radius: 14px; border: 1px solid #2C3B52; background: rgba(10,15,23,.86); color: #E6ECF4; display: flex; align-items: center; justify-content: center; padding: 0; }
+.f-toggle .chev { transition: transform .32s; transform-origin: 14.25px 12px; }
+#page-flights.collapsed .f-toggle .chev { transform: scaleX(-1); }
 .f-side { width: 360px; flex: 0 0 360px; padding: 30px 20px 20px; display: flex; flex-direction: column; gap: 16px; background: #0A0F17; border-right: 1px solid var(--line); min-height: 0; }
 .f-title { display: flex; flex-direction: column; gap: 4px; padding: 0 8px; }
 .f-title h1 { margin: 0; font-size: 30px; font-weight: 600; }
