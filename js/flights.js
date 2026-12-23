@@ -323,7 +323,8 @@
   function addBaseMap() {
     const attribution = '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
     try {
-      if (!window.maplibregl || !L.maplibreGL || !window.maplibregl.supported || !window.maplibregl.supported()) throw new Error('no WebGL');
+      const c = document.createElement('canvas');
+      if (!window.maplibregl || !L.maplibreGL || !(c.getContext('webgl2') || c.getContext('webgl'))) throw new Error('no WebGL');
       L.maplibreGL({ style: MAP_STYLE, attribution }).addTo(map);
     } catch (e) {
       // fallback: raster OpenStreetMap tiles, darkened
@@ -388,12 +389,24 @@
   }
 
   // All = every airborne flight in the area; Arrivals/Departures = JFK only.
-  function shown(p) { return filter === 'all' || p.kind === filter; }
+  // Which kinds of plane are shown: set by the legend chips (and the All / in / out buttons).
+  const CATS = ['arr', 'dep', 'fly', 'gnd'];
+  let cats = new Set((() => { try { const v = JSON.parse(localStorage.getItem('desk.cats')); return Array.isArray(v) && v.length ? v : CATS; } catch (e) { return CATS; } })());
+  function catOf(p) { return p.ground ? 'gnd' : p.kind === 'arr' ? 'arr' : p.kind === 'dep' ? 'dep' : 'fly'; }
+  function shown(p) { return cats.has(catOf(p)); }
+  function applyCats() {
+    localStorage.setItem('desk.cats', JSON.stringify([...cats]));
+    document.querySelectorAll('#page-flights .legend button').forEach((b) => b.setAttribute('aria-pressed', String(cats.has(b.dataset.cat))));
+    filter = cats.size === 4 ? 'all' : cats.size === 1 && cats.has('arr') ? 'arr' : cats.size === 1 && cats.has('dep') ? 'dep' : 'custom';
+    document.querySelectorAll('#page-flights .seg button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.f === filter)));
+    planes.forEach((p) => { p.drawnKey = ''; });
+    renderList();
+  }
   function kindColor(p) { return p.ground ? GND : p.kind === 'arr' ? ARR : p.kind === 'dep' ? DEP : FLY; }
 
   function styleMarker(p) {
-    const vis = shown(p);
     const sel = p.hex === selected;
+    const vis = shown(p) || sel || (follow && follow.hex === p.hex);
     const color = !vis ? OTHER : kindColor(p);
     const info = airlineInfo(p);
     const key = [vis, sel, color, p.ground, info.flight, p.type, altShort(p)].join('|');
@@ -402,6 +415,7 @@
     const root = el.firstChild;
     if (p.drawnKey !== key) {
       p.drawnKey = key;
+      el.style.display = vis ? '' : 'none';
       root.className = 'plane' + (vis ? '' : ' other') + (p.ground && !sel ? ' gnd' : '') + (sel ? ' sel' : '');
       root.style.color = color;
       root.querySelector('.ico').innerHTML = PLANE_SVG(sel ? '#FFFFFF' : color, sel ? color : 'rgba(0,0,0,.5)');
@@ -633,7 +647,7 @@
     const rows = all.filter(shown).sort((a, b) => (a.ground - b.ground) || (distNm(a, JFK) - distNm(b, JFK)));
     const box = $('f-list');
     if (!rows.length) {
-      box.innerHTML = `<div class="empty">${lastOk ? (filter === 'all' ? 'No flights in the area right now.' : 'No ' + SITE.code + ' ' + (filter === 'arr' ? 'arrivals' : 'departures') + ' right now.') : 'Waiting for live data…'}</div>`;
+      box.innerHTML = `<div class="empty">${lastOk ? (filter === 'all' ? 'No flights in the area right now.' : filter === 'custom' ? 'No flights of the selected types right now.' : 'No ' + SITE.code + ' ' + (filter === 'arr' ? 'arrivals' : 'departures') + ' right now.') : 'Waiting for live data…'}</div>`;
       return;
     }
     const frag = document.createDocumentFragment();
@@ -792,12 +806,16 @@
     initMap();
     document.querySelectorAll('#page-flights .seg button').forEach((b) => {
       b.addEventListener('click', () => {
-        filter = b.dataset.f;
-        document.querySelectorAll('#page-flights .seg button').forEach((x) => x.setAttribute('aria-pressed', x === b));
-        planes.forEach((p) => { p.drawnKey = ''; });
-        renderList();
+        cats = new Set(b.dataset.f === 'all' ? CATS : [b.dataset.f]);
+        applyCats();
       });
     });
+    document.querySelectorAll('#page-flights .legend button').forEach((b) => b.addEventListener('click', () => {
+      const c = b.dataset.cat;
+      if (cats.has(c)) { if (cats.size > 1) cats.delete(c); } else cats.add(c);
+      applyCats();
+    }));
+    applyCats();
     document.querySelectorAll('.f-home').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.site === SITE.code) { stopFollow(); lastInteract = 0; recenter(true); } else setSite(b.dataset.site);
     }));

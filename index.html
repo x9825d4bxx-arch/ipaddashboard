@@ -14,7 +14,7 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="css/style.css?v=20">
+<link rel="stylesheet" href="css/style.css?v=21">
 </head>
 <body>
 
@@ -56,11 +56,11 @@
       <div class="f-left">
       <div class="f-row">
       <button class="f-toggle" id="f-toggle" aria-label="Hide flight list" aria-expanded="true"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="chev" d="M15.5 9.5L13 12l2.5 2.5"/></svg></button>
-      <div class="legend">
-        <span><i style="background:var(--arr)"></i><b id="f-leg-arr">JFK arrival</b></span>
-        <span><i style="background:var(--dep)"></i><b id="f-leg-dep">JFK departure</b></span>
-        <span><i style="background:#C9D3E0"></i>Other flights</span>
-        <span><i style="background:#9C8CF0"></i>On ground</span>
+      <div class="legend" role="group" aria-label="Show flight types">
+        <button data-cat="arr" aria-pressed="true"><i style="background:var(--arr)"></i><b id="f-leg-arr">JFK arrival</b></button>
+        <button data-cat="dep" aria-pressed="true"><i style="background:var(--dep)"></i><b id="f-leg-dep">JFK departure</b></button>
+        <button data-cat="fly" aria-pressed="true"><i style="background:#C9D3E0"></i>Other flights</button>
+        <button data-cat="gnd" aria-pressed="true"><i style="background:#9C8CF0"></i>On ground</button>
       </div>
       </div>
       <div class="f-homes"><button class="f-home" data-site="JFK" aria-label="JFK: show or reset view"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>JFK</button>
@@ -131,10 +131,10 @@
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="vendor/maplibre/maplibre-gl.js"></script>
 <script src="vendor/maplibre/leaflet-maplibre-gl.js"></script>
-<script src="js/config.js?v=20"></script>
-<script src="js/airlines.js?v=20"></script>
-<script src="js/weather.js?v=20"></script>
-<script src="js/flights.js?v=20"></script>
-<script src="js/app.js?v=20"></script>
+<script src="js/config.js?v=21"></script>
+<script src="js/airlines.js?v=21"></script>
+<script src="js/weather.js?v=21"></script>
+<script src="js/flights.js?v=21"></script>
+<script src="js/app.js?v=21"></script>
 </body>
 </html>
