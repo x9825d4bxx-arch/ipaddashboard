@@ -274,3 +274,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .wd-bar { position: relative; height: 6px; border-radius: 3px; background: rgba(255,255,255,.18); }
 .wd-bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg,#7FD1FF,#FFD36E,#FF9E5E); }
 .wd-loading { padding: 20px 4px; opacity: .8; }
+
+.d-fr24 { min-height: 44px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; color: #9ED0FF; font-size: 15px; font-weight: 500; text-decoration: none; margin-top: -6px; }
+.d-fr24[hidden] { display: none; }
+.d-fr24:active { background: rgba(158,208,255,.1); }
