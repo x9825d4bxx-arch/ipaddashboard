@@ -612,6 +612,15 @@
 
   // Real airline logo (pics.avs.io, free, no key) on a white tile; falls back to the colour + code badge.
   const logoOK = new Set(), logoBad = new Set();
+  // Flightradar24 inside the dashboard (its pages allow being shown in a frame); "Open in Safari" stays as a way out.
+  function openFR(url, label) {
+    $('fr-title').textContent = (label && label !== '—' ? label + ' · ' : '') + 'Flightradar24';
+    $('fr-ext').href = url;
+    $('fr-frame').src = url;
+    $('fr-modal').hidden = false;
+  }
+  function closeFR() { $('fr-modal').hidden = true; $('fr-frame').src = 'about:blank'; }
+
   function airlineInfo(p) {
     const info = parseCallsign(p.callsign);
     if (!info.iata && info.icao) {
@@ -749,6 +758,7 @@
     const frUrl = /^[A-Z0-9]{2,8}$/.test(cs) ? 'https://www.flightradar24.com/' + cs
       : /^[A-Za-z0-9-]{3,10}$/.test(reg) ? 'https://www.flightradar24.com/data/aircraft/' + reg.toLowerCase() : '';
     if (frUrl) { fr.href = frUrl; fr.hidden = false; } else fr.hidden = true;
+    fr.onclick = (e) => { e.preventDefault(); openFR(frUrl, airlineInfo(p).flight); };
     const fb = box.querySelector('.d-follow');
     const on = follow && follow.hex === p.hex;
     fb.classList.toggle('on', !!on);
@@ -823,6 +833,8 @@
       applyCats();
     }));
     applyCats();
+    $('fr-close').addEventListener('click', closeFR);
+    $('fr-modal').addEventListener('click', (e) => { if (e.target.id === 'fr-modal') closeFR(); });
     document.querySelectorAll('.f-home').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.site === SITE.code) { stopFollow(); lastInteract = 0; recenter(true); } else setSite(b.dataset.site);
     }));
