@@ -60,6 +60,8 @@
   // follow mode
   let follow = null; // { hex, pausedUntil, hist: [[lat,lon]], histLine, projLine, endMarkers, traceAt }
   let lastFollowPan = 0;
+  // A follow survives app reloads (updates, the nightly refresh): resumed once the plane shows up again.
+  let pendingFollow = (() => { try { const f = JSON.parse(localStorage.getItem('desk.follow')); return f && f.site === (localStorage.getItem('desk.site') || 'JFK') && Date.now() - f.at < 6 * 3600e3 ? f.hex : null; } catch (e) { return null; } })();
   const planes = new Map(); // hex -> state
   let routes = loadRoutes();
   const routeQueue = new Set();
@@ -198,9 +200,10 @@
         clearTimeout(to);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const list = src.parse(await res.json());
-        if (follow && PROXY && !list.some((a) => a.hex === follow.hex)) {
+        const fhex = follow ? follow.hex : pendingFollow;
+        if (fhex && PROXY && !list.some((a) => a.hex === fhex)) {
           try {
-            const r2 = await fetch(`${PROXY}/v2/hex/${follow.hex}`, { cache: 'no-store' });
+            const r2 = await fetch(`${PROXY}/v2/hex/${fhex}`, { cache: 'no-store' });
             if (r2.ok) list.push(...parseReadsb(await r2.json()));
           } catch (e) { /* keep last known */ }
         }
@@ -261,7 +264,7 @@
     const now = Date.now();
     const seen = new Set();
     list.forEach((a) => {
-      if (distNm(a, JFK) * 1.15078 > RADIUS_MI + 2 && !(follow && a.hex === follow.hex)) return;
+      if (distNm(a, JFK) * 1.15078 > RADIUS_MI + 2 && !(follow && a.hex === follow.hex) && a.hex !== pendingFollow) return;
       seen.add(a.hex);
       let p = planes.get(a.hex);
       if (!p) {
@@ -283,6 +286,7 @@
     planes.forEach((p, hex) => { if (!seen.has(hex) && now - p.lastSeen > 45000) removePlane(hex); });
     planes.forEach((p, hex) => { if (seen.has(hex) && p.keep && now - p.t > p.keep) removePlane(hex); });
     classifyAll();
+    if (pendingFollow && planes.has(pendingFollow) && map) { const h = pendingFollow; pendingFollow = null; startFollow(h); select(h); }
     renderList();
     renderDetail();
     lookupRoutes();
@@ -297,14 +301,39 @@
   // ---------- map ----------
   const PLANE_SVG = (fill, stroke) => `<svg viewBox="0 0 24 24" width="100%" height="100%"><path d="M12 1.5l1.6 7.3 7.9 4.3v2.1l-7.9-2.6-.5 5.6 2.6 2v1.6L12 20.8l-3.7 1v-1.6l2.6-2-.5-5.6-7.9 2.6v-2.1l7.9-4.3z" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/></svg>`;
 
+  // Minimal dark basemap: land, water, runways, main roads and town names only.
+  // Vector tiles from OpenFreeMap (free, no key, fresh OpenStreetMap data, so HKG has all three runways).
+  const MAP_STYLE = {
+    version: 8,
+    glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+    sources: { omt: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
+    layers: [
+      { id: 'land', type: 'background', paint: { 'background-color': '#18202D' } },
+      { id: 'water', type: 'fill', source: 'omt', 'source-layer': 'water', paint: { 'fill-color': '#0A0F17' } },
+      { id: 'roads', type: 'line', source: 'omt', 'source-layer': 'transportation', filter: ['in', ['get', 'class'], ['literal', ['motorway', 'trunk']]], paint: { 'line-color': '#222C3B', 'line-width': 1.2 } },
+      { id: 'apron', type: 'fill', source: 'omt', 'source-layer': 'aeroway', filter: ['in', ['get', 'class'], ['literal', ['aerodrome', 'apron']]], paint: { 'fill-color': '#1C2534' } },
+      { id: 'taxiway', type: 'line', source: 'omt', 'source-layer': 'aeroway', filter: ['==', ['get', 'class'], 'taxiway'], paint: { 'line-color': '#2A3547', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 14, 2] } },
+      { id: 'runway-area', type: 'fill', source: 'omt', 'source-layer': 'aeroway', filter: ['all', ['==', ['geometry-type'], 'Polygon'], ['==', ['get', 'class'], 'runway']], paint: { 'fill-color': '#4A5870' } },
+      { id: 'runway', type: 'line', source: 'omt', 'source-layer': 'aeroway', filter: ['all', ['==', ['geometry-type'], 'LineString'], ['==', ['get', 'class'], 'runway']], paint: { 'line-color': '#4A5870', 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 9, 1.5, 12, 4, 15, 24] } },
+      { id: 'places', type: 'symbol', source: 'omt', 'source-layer': 'place', filter: ['in', ['get', 'class'], ['literal', ['city', 'town']]],
+        layout: { 'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']], 'text-font': ['Noto Sans Regular'], 'text-size': 13, 'text-letter-spacing': 0.05 },
+        paint: { 'text-color': '#5D6B80', 'text-halo-color': '#0B1018', 'text-halo-width': 1 } }
+    ]
+  };
+  function addBaseMap() {
+    const attribution = '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+    try {
+      if (!window.maplibregl || !L.maplibreGL || !window.maplibregl.supported || !window.maplibregl.supported()) throw new Error('no WebGL');
+      L.maplibreGL({ style: MAP_STYLE, attribution }).addTo(map);
+    } catch (e) {
+      // fallback: raster OpenStreetMap tiles, darkened
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, className: 'osm-dark', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+    }
+  }
+
   function initMap() {
     map = L.map('f-map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25, inertia: true });
-    // OpenStreetMap tiles (free, no key, kept up to date, e.g. HKG's third runway), darkened with a CSS filter.
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18,
-      className: 'osm-dark',
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }).addTo(map);
+    addBaseMap();
     siteLayer = L.layerGroup().addTo(map);
     drawSite();
     recenter(false);
@@ -351,6 +380,7 @@
   function removePlane(hex) {
     const p = planes.get(hex);
     if (!p) return;
+    if (follow && follow.hex === hex) return; // the followed plane stays until following is cancelled
     if (p.marker) map.removeLayer(p.marker);
     if (p.line) map.removeLayer(p.line);
     planes.delete(hex);
@@ -442,6 +472,7 @@
     if (!p) return;
     if (!$('page-flights').classList.contains('collapsed')) setPanel(true, true);
     follow = { hex, pausedUntil: 0, hist: p.trail.slice(), traceAt: 0 };
+    localStorage.setItem('desk.follow', JSON.stringify({ hex, site: SITE.code, at: Date.now() }));
     const color = kindColor(p);
     follow.histLine = L.polyline(follow.hist, { color, weight: 3, opacity: 0.9, interactive: false }).addTo(map);
     follow.projLine = L.polyline([], { color: '#FFFFFF', weight: 2, opacity: 0.7, dashArray: '6 8', interactive: false }).addTo(map);
@@ -466,6 +497,7 @@
     if (!follow) return;
     ['histLine', 'projLine', 'endMarkers'].forEach((k) => { if (follow[k]) map.removeLayer(follow[k]); });
     follow = null;
+    localStorage.removeItem('desk.follow');
     if (panelAuto) setPanel(false);
     lastInteract = Date.now() - 110000; // drift back to the JFK view ~10 s later
     if (rerender !== false) renderDetail();
@@ -628,7 +660,9 @@
   }
 
   function select(hex, pan) {
-    if (follow && follow.hex !== hex) stopFollow(false);
+    // While following, closing or tapping away just brings back the followed plane's card;
+    // only the Following button, the card's close button on that plane, or switching airport ends it.
+    if (!hex && follow) hex = follow.hex;
     selected = hex;
     planes.forEach((p) => { p.drawnKey = ''; });
     renderList();
@@ -647,7 +681,8 @@
     if (!p) { box.hidden = true; return; }
     const info = airlineInfo(p);
     const color = kindColor(p);
-    const status = p.ground ? 'On ground' : p.kind === 'arr' ? 'Arriving ' + SITE.code : p.kind === 'dep' ? 'Departed ' + SITE.code : 'In flight';
+    const lostMin = Math.floor((Date.now() - (p.lastSeen || Date.now())) / 60000);
+    const status = Date.now() - (p.lastSeen || Date.now()) > 45000 ? 'Signal lost ' + (lostMin ? lostMin + ' min ago' : 'just now') : p.ground ? 'On ground' : p.kind === 'arr' ? 'Arriving ' + SITE.code : p.kind === 'dep' ? 'Departed ' + SITE.code : 'In flight';
     const r = p.route;
     const from = r ? r.from : (p.kind === 'dep' ? SITE.code : '—');
     const to = r ? r.to : (p.kind === 'arr' ? SITE.code : '—');
@@ -692,7 +727,7 @@
     box.querySelector('.g-vr').textContent = (vr > 0 ? '↑ ' : vr < 0 ? '↓ ' : '') + Math.abs(vr).toLocaleString('en-US') + ' fpm';
     box.querySelector('.g-dist').textContent = (distNm(p, JFK) * 1.15078).toFixed(1) + ' mi';
     box.querySelector('.g-reg').textContent = p.reg || '—';
-    box.querySelector('.d-close').addEventListener('click', () => select(null));
+    box.querySelector('.d-close').addEventListener('click', () => { if (follow && follow.hex === p.hex) stopFollow(false); select(null); });
     const fb = box.querySelector('.d-follow');
     const on = follow && follow.hex === p.hex;
     fb.classList.toggle('on', !!on);
