@@ -612,6 +612,15 @@
 
   // Real airline logo (pics.avs.io, free, no key) on a white tile; falls back to the colour + code badge.
   const logoOK = new Set(), logoBad = new Set();
+  // Flightradar24 inside the dashboard (its pages allow being shown in a frame); "Open in Safari" stays as a way out.
+  function openFR(url, label) {
+    $('fr-title').textContent = (label && label !== '—' ? label + ' · ' : '') + 'Flightradar24';
+    $('fr-ext').href = url;
+    $('fr-frame').src = url;
+    $('fr-modal').hidden = false;
+  }
+  function closeFR() { $('fr-modal').hidden = true; $('fr-frame').src = 'about:blank'; }
+
   function airlineInfo(p) {
     const info = parseCallsign(p.callsign);
     if (!info.iata && info.icao) {
@@ -724,7 +733,8 @@
         <div><span>From ${SITE.code}</span><span class="g-dist"></span></div>
         <div><span>Reg.</span><span class="g-reg"></span></div>
       </div>
-      <button class="d-follow" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Follow</span></button>`;
+      <button class="d-follow" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Follow</span></button>
+      <a class="d-fr24" target="_blank" rel="noopener" hidden><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg><span>Open in Flightradar24</span></a>`;
     if (wasOpen) box.style.animation = 'none'; else box.style.animation = '';
     fillBadge(box.querySelector('.badge'), info);
     box.querySelector('.d-flight').textContent = info.flight;
@@ -742,6 +752,13 @@
     box.querySelector('.g-dist').textContent = (distNm(p, JFK) * 1.15078).toFixed(1) + ' mi';
     box.querySelector('.g-reg').textContent = p.reg || '—';
     box.querySelector('.d-close').addEventListener('click', () => { if (follow && follow.hex === p.hex) stopFollow(false); select(null); });
+    // Flightradar24 opens a live flight from its callsign (flightradar24.com/CPA520); without one, use the registration.
+    const fr = box.querySelector('.d-fr24');
+    const cs = (p.callsign || '').trim().toUpperCase(), reg = (p.reg || '').trim();
+    const frUrl = /^[A-Z0-9]{2,8}$/.test(cs) ? 'https://www.flightradar24.com/' + cs
+      : /^[A-Za-z0-9-]{3,10}$/.test(reg) ? 'https://www.flightradar24.com/data/aircraft/' + reg.toLowerCase() : '';
+    if (frUrl) { fr.href = frUrl; fr.hidden = false; } else fr.hidden = true;
+    fr.onclick = (e) => { e.preventDefault(); openFR(frUrl, airlineInfo(p).flight); };
     const fb = box.querySelector('.d-follow');
     const on = follow && follow.hex === p.hex;
     fb.classList.toggle('on', !!on);
@@ -816,6 +833,8 @@
       applyCats();
     }));
     applyCats();
+    $('fr-close').addEventListener('click', closeFR);
+    $('fr-modal').addEventListener('click', (e) => { if (e.target.id === 'fr-modal') closeFR(); });
     document.querySelectorAll('.f-home').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.site === SITE.code) { stopFollow(); lastInteract = 0; recenter(true); } else setSite(b.dataset.site);
     }));
