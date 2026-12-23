@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/style.css?v=18">
+<link rel="stylesheet" href="css/style.css?v=19">
 </head>
 <body>
 
@@ -25,7 +25,8 @@
       <div class="w-today" id="w-today"></div>
     </div>
     <div class="w-head-right">
-      <span class="hint" id="w-hint">Long-press a card to remove · swipe for more</span>
+      <span class="hint" id="w-hint">Tap a card for details · long-press to remove</span>
+      <div class="lang-toggle" role="group" aria-label="Language"><button data-lang="en" aria-pressed="true">EN</button><button data-lang="zh" aria-pressed="false">中</button></div>
       <button class="pill-btn light" id="w-done" hidden>Done</button>
     </div>
   </header>
@@ -73,6 +74,33 @@
   </section>
 </main>
 
+<!-- City detail (opens from a weather card) -->
+<div class="wd" id="w-detail" hidden role="dialog" aria-modal="true" aria-labelledby="wd-name">
+  <div class="wd-sky card night clear"><div class="layer"></div></div>
+  <div class="wd-body">
+    <div class="wd-head">
+      <div>
+        <div class="wd-name" id="wd-name"></div>
+        <div class="wd-sub" id="wd-sub"></div>
+      </div>
+      <button class="wd-close" id="wd-close" aria-label="Close"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+    </div>
+    <div class="wd-now">
+      <div class="wd-temp" id="wd-temp">--°</div>
+      <div><div class="wd-cond" id="wd-cond"></div><div class="wd-hilo" id="wd-hilo"></div></div>
+      <div class="wd-stats" id="wd-stats"></div>
+    </div>
+    <div class="wd-panel">
+      <div class="wd-label" id="wd-l-hourly"></div>
+      <div class="wd-hours" id="wd-hours"></div>
+    </div>
+    <div class="wd-panel wd-days-panel">
+      <div class="wd-label" id="wd-l-daily"></div>
+      <div class="wd-days" id="wd-days"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Add city sheet -->
 <div class="sheet-bg" id="add-sheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="add-title">
@@ -100,10 +128,10 @@
 </div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="js/config.js?v=18"></script>
-<script src="js/airlines.js?v=18"></script>
-<script src="js/weather.js?v=18"></script>
-<script src="js/flights.js?v=18"></script>
-<script src="js/app.js?v=18"></script>
+<script src="js/config.js?v=19"></script>
+<script src="js/airlines.js?v=19"></script>
+<script src="js/weather.js?v=19"></script>
+<script src="js/flights.js?v=19"></script>
+<script src="js/app.js?v=19"></script>
 </body>
 </html>

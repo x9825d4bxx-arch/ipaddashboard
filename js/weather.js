@@ -9,6 +9,57 @@
     { id: 'dusseldorf', name: 'Düsseldorf', region: 'Germany', lat: 51.2277, lon: 6.7735, tz: 'Europe/Berlin' },
     { id: 'hong-kong', name: 'Hong Kong', region: 'Hong Kong', lat: 22.3193, lon: 114.1694, tz: 'Asia/Hong_Kong' }
   ];
+  // Chinese names for the starting cities (added cities get theirs from the geocoder).
+  const ZH_NAMES = {
+    'oceanside-ny': ['Oceanside', '美國紐約州'], 'san-francisco': ['三藩市', '美國加州'],
+    'dusseldorf': ['杜塞爾多夫', '德國'], 'hong-kong': ['香港', '香港']
+  };
+
+  // ---------- language (English / Cantonese) ----------
+  let lang = localStorage.getItem('desk.lang') === 'zh' ? 'zh' : 'en';
+  const TXT = {
+    en: { locale: 'en-GB', hint: 'Tap a card for details · long-press to remove', done: 'Done', add: 'Add city', loading: 'Loading…',
+      hi: 'H', lo: 'L', local: 'Local', updated: 'Weather updated', unavailable: 'Weather unavailable, retrying…', world: 'World',
+      hourly: 'Next 24 hours', daily: '7-day forecast', today: 'Today', now: 'Now', feels: 'Feels like', humidity: 'Humidity',
+      wind: 'Wind', uv: 'UV index', rain: 'Rain', sunrise: 'Sunrise', sunset: 'Sunset', addTitle: 'Add a city', cancel: 'Cancel',
+      search: 'Search', placeholder: 'City name', none: 'No cities found.', searchDown: 'Search unavailable right now.', detailErr: 'Forecast unavailable right now.' },
+    zh: { locale: 'zh-HK', hint: '撳張卡睇詳情 · 長按刪除', done: '完成', add: '加城市', loading: '載入中…',
+      hi: '高', lo: '低', local: '本地', updated: '天氣更新於', unavailable: '攞唔到天氣，稍後再試…', world: '世界',
+      hourly: '未來 24 小時', daily: '7 日天氣預報', today: '今日', now: '而家', feels: '體感', humidity: '濕度',
+      wind: '風速', uv: '紫外線', rain: '降雨', sunrise: '日出', sunset: '日落', addTitle: '加城市', cancel: '取消',
+      search: '搜尋', placeholder: '城市名', none: '搵唔到城市。', searchDown: '暫時搜尋唔到。', detailErr: '暫時攞唔到預報。' }
+  };
+  const t = (k) => TXT[lang][k];
+  const ZH_COND = { 'Clear': '天晴', 'Mostly clear': '大致天晴', 'Partly cloudy': '間中有雲', 'Cloudy': '多雲', 'Fog': '有霧',
+    'Drizzle': '毛毛雨', 'Freezing drizzle': '凍毛毛雨', 'Light rain': '微雨', 'Rain': '有雨', 'Heavy rain': '大雨', 'Freezing rain': '凍雨',
+    'Light snow': '小雪', 'Snow': '落雪', 'Heavy snow': '大雪', 'Snow grains': '米雪', 'Showers': '驟雨', 'Heavy showers': '大驟雨',
+    'Snow showers': '陣雪', 'Thunderstorm': '雷暴', 'Thunderstorm, hail': '雷暴伴有冰雹' };
+  const condText = (code) => { const l = describe(code)[0]; return lang === 'zh' ? (ZH_COND[l] || l) : l; };
+  const cityName = (c) => (lang === 'zh' && (c.nameZh || (ZH_NAMES[c.id] || [])[0])) || c.name;
+  const cityRegion = (c) => (lang === 'zh' && (c.regionZh || (ZH_NAMES[c.id] || [])[1])) || c.region;
+  function icon(code, isDay) {
+    const sc = describe(code)[1];
+    if (sc === 'clear') return code === 0 ? (isDay ? '☀️' : '🌙') : (isDay ? '🌤️' : '🌙');
+    if (sc === 'partly') return isDay ? '⛅' : '☁️';
+    return { cloudy: '☁️', fog: '🌫️', rain: code >= 80 ? '🌦️' : '🌧️', snow: '❄️', storm: '⛈️' }[sc] || '☁️';
+  }
+  function setLang(l) {
+    lang = l;
+    localStorage.setItem('desk.lang', l);
+    document.querySelectorAll('.lang-toggle button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === l)));
+    $('w-hint').textContent = t('hint');
+    $('w-done').textContent = t('done');
+    document.querySelector('#page-weather .eyebrow').textContent = t('world');
+    $('add-title').textContent = t('addTitle');
+    $('add-cancel').textContent = t('cancel');
+    $('add-q').placeholder = t('placeholder');
+    const lbl = document.querySelector('label[for="add-q"]'); if (lbl) lbl.textContent = t('search');
+    row.querySelectorAll('.card').forEach((el) => { const c = cities.find((x) => x.id === el.dataset.id); if (c) el.querySelector('.c-name').textContent = cityName(c); });
+    const ab = row.querySelector('.add-card'); if (ab) ab.lastChild.textContent = t('add');
+    if (lastStatus) $('w-status').textContent = t('updated') + ' ' + lastStatus + ' · Open-Meteo';
+    render();
+    if (detailCity) renderDetail();
+  }
   const REFRESH_MS = 10 * 60 * 1000;
 
   // WMO weather codes -> [label, scene]
@@ -43,6 +94,9 @@
   let editing = false;
   let lastMinute = '';
   let refreshTimer = null;
+  let lastStatus = '';
+  let detailCity = null; // city shown in the detail view
+  const forecast = {}; // id -> { at, data }
 
   const $ = (id) => document.getElementById(id);
   const row = $('w-row');
@@ -67,9 +121,10 @@
   function diffLabel(tz, now) {
     const local = -now.getTimezoneOffset();
     const d = tzOffset(tz, now) - local;
-    if (d === 0) return 'Local';
+    if (d === 0) return t('local');
     const h = Math.abs(d) / 60;
     const txt = Number.isInteger(h) ? String(h) : h.toFixed(1).replace(/\.0$/, '');
+    if (lang === 'zh') return (d > 0 ? '快' : '慢') + txt + '小時';
     return (d > 0 ? '+' : '−') + txt + 'h';
   }
   function localISO(tz, now) { // "YYYY-MM-DDTHH:MM" in tz
@@ -140,23 +195,25 @@
         </div>
         <div class="c-bottom">
           <div class="c-temp">--°</div>
-          <div class="c-cond">Loading…</div>
+          <div class="c-cond"></div>
           <div class="c-hilo"></div>
         </div>
       </div>`;
-    el.querySelector('.c-name').textContent = c.name;
+    el.querySelector('.c-name').textContent = cityName(c);
     attachLongPress(el);
+    el.addEventListener('click', () => { if (editing || el.dataset.lp === '1') { el.dataset.lp = ''; return; } openDetail(c.id, el); });
     return el;
   }
 
   function attachLongPress(el) {
-    let t = null, sx = 0, sy = 0;
+    let timer = null, sx = 0, sy = 0;
     el.addEventListener('pointerdown', (e) => {
       sx = e.clientX; sy = e.clientY;
-      clearTimeout(t);
-      t = setTimeout(() => setEditing(true), 550);
+      clearTimeout(timer);
+      el.dataset.lp = '';
+      timer = setTimeout(() => { el.dataset.lp = '1'; setEditing(true); }, 550);
     });
-    const cancel = () => clearTimeout(t);
+    const cancel = () => clearTimeout(timer);
     el.addEventListener('pointerup', cancel);
     el.addEventListener('pointercancel', cancel);
     el.addEventListener('pointerleave', cancel);
@@ -173,7 +230,8 @@
     if (!addBtn) {
       addBtn = document.createElement('button');
       addBtn.className = 'add-card';
-      addBtn.innerHTML = '<svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40"><path d="M20 8v24M8 20h24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>Add city';
+      addBtn.innerHTML = '<svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40"><path d="M20 8v24M8 20h24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>';
+      addBtn.append(document.createTextNode(t('add')));
       addBtn.addEventListener('click', openAdd);
       row.appendChild(addBtn);
     }
@@ -183,12 +241,12 @@
       el.style.animationDelay = (i * 0.06) + 's';
       updateCard(el, c, now);
     });
-    $('w-today').textContent = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
+    $('w-today').textContent = new Intl.DateTimeFormat(t('locale'), { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
   }
 
   function updateCard(el, c, now) {
     el.querySelector('.c-time').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: c.tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
-    el.querySelector('.c-date').textContent = new Intl.DateTimeFormat('en-GB', { timeZone: c.tz, weekday: 'short', day: 'numeric', month: 'short' }).format(now) + ' · ' + c.region;
+    el.querySelector('.c-date').textContent = new Intl.DateTimeFormat(t('locale'), { timeZone: c.tz, weekday: 'short', day: 'numeric', month: 'short' }).format(now) + ' · ' + cityRegion(c);
     el.querySelector('.c-diff').textContent = diffLabel(c.tz, now);
 
     const w = weather[c.id];
@@ -197,8 +255,8 @@
       const [label, sc] = describe(w.code);
       scene = sc; isDay = w.isDay;
       el.querySelector('.c-temp').textContent = Math.round(w.temp) + '°';
-      el.querySelector('.c-cond').textContent = label;
-      el.querySelector('.c-hilo').textContent = `H ${Math.round(w.hi)}°  ·  L ${Math.round(w.lo)}°`;
+      el.querySelector('.c-cond').textContent = lang === 'zh' ? (ZH_COND[label] || label) : label;
+      el.querySelector('.c-hilo').textContent = `${t('hi')} ${Math.round(w.hi)}°  ·  ${t('lo')} ${Math.round(w.lo)}°`;
       if (w.sunrise && w.sunset && (scene === 'clear' || scene === 'partly')) {
         const t = minutesOf(localISO(c.tz, now));
         const sr = minutesOf(w.sunrise), ss = minutesOf(w.sunset);
@@ -271,10 +329,11 @@
           sunset: d.daily.sunset[0]
         };
       });
-      $('w-status').textContent = 'Weather updated ' + new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()) + ' · Open-Meteo';
+      lastStatus = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+      $('w-status').textContent = t('updated') + ' ' + lastStatus + ' · Open-Meteo';
       render();
     } catch (e) {
-      $('w-status').textContent = 'Weather unavailable, retrying… (' + e.message + ')';
+      $('w-status').textContent = t('unavailable') + ' (' + e.message + ')';
       setTimeout(fetchWeather, 60 * 1000);
     }
   }
@@ -293,12 +352,12 @@
     const box = $('add-results');
     if (q.length < 2) { box.innerHTML = ''; return; }
     try {
-      const res = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=8&language=en&format=json&name=' + encodeURIComponent(q));
+      const res = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=8&language=' + lang + '&format=json&name=' + encodeURIComponent(q));
       const data = await res.json();
       if (seq !== searchSeq) return;
       box.innerHTML = '';
       const list = (data.results || []).filter((r) => r.timezone);
-      if (!list.length) { box.innerHTML = '<div class="empty">No cities found.</div>'; return; }
+      if (!list.length) { box.innerHTML = `<div class="empty">${t('none')}</div>`; return; }
       list.forEach((r) => {
         const b = document.createElement('button');
         const region = [r.admin1, r.country].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(', ');
@@ -309,8 +368,10 @@
           const id = 'geo-' + r.id;
           if (!cities.some((c) => c.id === id)) {
             const short = r.country_code === 'US' ? [r.admin1, 'US'].filter(Boolean).join(', ') : (r.country || '');
-            cities.push({ id, name: r.name, region: short, lat: r.latitude, lon: r.longitude, tz: r.timezone });
+            const city = { id, name: r.name, region: short, lat: r.latitude, lon: r.longitude, tz: r.timezone };
+            cities.push(city);
             save();
+            fillNames(city, r.id, q);
           }
           closeAdd();
           render();
@@ -320,28 +381,147 @@
         box.appendChild(b);
       });
     } catch (e) {
-      if (seq === searchSeq) box.innerHTML = '<div class="empty">Search unavailable right now.</div>';
+      if (seq === searchSeq) box.innerHTML = `<div class="empty">${t('searchDown')}</div>`;
     }
+  }
+
+  // Look the city up again so it has both an English and a Chinese name.
+  async function fillNames(city, geoId, q) {
+    const other = lang === 'zh' ? 'en' : 'zh';
+    try {
+      const j = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=20&language=${other}&format=json&name=` + encodeURIComponent(q))).json();
+      const r = (j.results || []).find((x) => x.id === geoId);
+      if (!r) return;
+      if (other === 'zh') { city.nameZh = r.name; city.regionZh = r.country_code === 'US' ? (r.country || '') + (r.admin1 || '') : (r.country || ''); }
+      else { city.nameZh = city.name; city.regionZh = city.region; city.name = r.name; city.region = r.country_code === 'US' ? [r.admin1, 'US'].filter(Boolean).join(', ') : (r.country || ''); }
+      save();
+      render();
+      const el = row.querySelector(`[data-id="${CSS.escape(city.id)}"] .c-name`); if (el) el.textContent = cityName(city);
+    } catch (e) { /* keep the one name */ }
+  }
+
+  // ---------- city detail ----------
+  function openDetail(id, cardEl) {
+    const c = cities.find((x) => x.id === id);
+    if (!c) return;
+    detailCity = c;
+    const box = $('w-detail');
+    const r = cardEl.getBoundingClientRect();
+    box.classList.remove('open');
+    Object.assign(box.style, { top: r.top + 'px', left: r.left + 'px', width: r.width + 'px', height: r.height + 'px' });
+    box.hidden = false;
+    renderDetail();
+    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('open')));
+    loadForecast(c);
+  }
+  function closeDetail() {
+    const box = $('w-detail');
+    const el = detailCity && row.querySelector(`[data-id="${CSS.escape(detailCity.id)}"]`);
+    if (el) {
+      const r = el.getBoundingClientRect();
+      Object.assign(box.style, { top: r.top + 'px', left: r.left + 'px', width: r.width + 'px', height: r.height + 'px' });
+    }
+    box.classList.remove('open');
+    detailCity = null;
+    setTimeout(() => { if (!detailCity) box.hidden = true; }, 400);
+  }
+  async function loadForecast(c, force) {
+    const f = forecast[c.id];
+    if (!force && f && Date.now() - f.at < REFRESH_MS) return;
+    const params = new URLSearchParams({
+      latitude: c.lat.toFixed(4), longitude: c.lon.toFixed(4),
+      current: 'temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day',
+      hourly: 'temperature_2m,weather_code,precipitation_probability,is_day',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max',
+      temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', timezone: 'auto', forecast_days: '8'
+    });
+    try {
+      const res = await fetch('https://api.open-meteo.com/v1/forecast?' + params, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      forecast[c.id] = { at: Date.now(), data: await res.json() };
+    } catch (e) { forecast[c.id] = { at: 0, err: true }; }
+    if (detailCity && detailCity.id === c.id) renderDetail();
+  }
+  function renderDetail() {
+    const c = detailCity;
+    if (!c) return;
+    const now = new Date();
+    const w = weather[c.id];
+    const f = forecast[c.id] && forecast[c.id].data;
+    const cur = (f && f.current) || (w && { temperature_2m: w.temp, weather_code: w.code, is_day: w.isDay ? 1 : 0 });
+    const code = cur ? cur.weather_code : 0, isDay = cur ? cur.is_day === 1 : isDaytimeGuess(c.tz, now);
+    const sc = describe(code)[1];
+    const sky = document.querySelector('#w-detail .wd-sky');
+    const key = sc + (isDay ? 'd' : 'n');
+    if (sky.dataset.scene !== key) {
+      sky.dataset.scene = key;
+      sky.className = 'wd-sky card ' + (isDay ? 'day ' : 'night ') + sc;
+      sky.querySelector('.layer').innerHTML = sceneHTML(sc, isDay, 3);
+    }
+    $('wd-name').textContent = cityName(c);
+    $('wd-sub').textContent = new Intl.DateTimeFormat(t('locale'), { timeZone: c.tz, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now) + ' · ' + cityRegion(c) + ' · ' + diffLabel(c.tz, now);
+    $('wd-temp').textContent = cur ? Math.round(cur.temperature_2m) + '°' : '--°';
+    $('wd-cond').textContent = cur ? condText(code) : t('loading');
+    const hi = f ? f.daily.temperature_2m_max[0] : w && w.hi, lo = f ? f.daily.temperature_2m_min[0] : w && w.lo;
+    $('wd-hilo').textContent = hi != null ? `${t('hi')} ${Math.round(hi)}°  ·  ${t('lo')} ${Math.round(lo)}°` : '';
+    $('wd-l-hourly').textContent = t('hourly');
+    $('wd-l-daily').textContent = t('daily');
+    const stats = $('wd-stats'), hours = $('wd-hours'), days = $('wd-days');
+    if (!f) {
+      stats.innerHTML = '';
+      const msg = `<div class="wd-loading">${forecast[c.id] && forecast[c.id].err ? t('detailErr') : t('loading')}</div>`;
+      hours.innerHTML = msg; days.innerHTML = msg;
+      return;
+    }
+    const hm = (iso) => iso ? iso.slice(11, 16) : '—';
+    const st = [[t('feels'), Math.round(f.current.apparent_temperature) + '°'], [t('humidity'), Math.round(f.current.relative_humidity_2m) + '%'],
+      [t('wind'), Math.round(f.current.wind_speed_10m) + ' mph'], [t('uv'), f.daily.uv_index_max[0] != null ? Math.round(f.daily.uv_index_max[0]) : '—'],
+      [t('sunrise'), hm(f.daily.sunrise[0])], [t('sunset'), hm(f.daily.sunset[0])]];
+    stats.innerHTML = st.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
+    // next 24 hours, starting with the current hour in the city
+    const nowIso = localISO(c.tz, now).slice(0, 13);
+    let start = f.hourly.time.findIndex((x) => x.slice(0, 13) === nowIso);
+    if (start < 0) start = 0;
+    let hh = '';
+    for (let i = start; i < Math.min(start + 25, f.hourly.time.length); i++) {
+      const p = f.hourly.precipitation_probability[i];
+      hh += `<div class="wd-h${i === start ? ' now' : ''}"><span>${i === start ? t('now') : f.hourly.time[i].slice(11, 13)}</span><span class="i">${icon(f.hourly.weather_code[i], f.hourly.is_day[i] === 1)}</span><b>${Math.round(f.hourly.temperature_2m[i])}°</b><small>${p >= 20 ? p + '%' : ''}</small></div>`;
+    }
+    hours.innerHTML = hh;
+    // 7 days with a low/high bar on a shared scale
+    const n = Math.min(7, f.daily.time.length);
+    const lows = f.daily.temperature_2m_min.slice(0, n), highs = f.daily.temperature_2m_max.slice(0, n);
+    const min = Math.min(...lows), max = Math.max(...highs), span = Math.max(1, max - min);
+    let dd = '';
+    for (let i = 0; i < n; i++) {
+      const day = i === 0 ? t('today') : new Intl.DateTimeFormat(t('locale'), { weekday: 'short', timeZone: 'UTC' }).format(new Date(f.daily.time[i] + 'T12:00:00Z'));
+      const l = ((lows[i] - min) / span) * 100, r = ((highs[i] - min) / span) * 100;
+      const p = f.daily.precipitation_probability_max[i];
+      dd += `<div class="wd-d"><span>${day}</span><span class="i" title="${condText(f.daily.weather_code[i])}">${icon(f.daily.weather_code[i], true)}</span><span class="lo">${Math.round(lows[i])}°</span><div class="wd-bar"><i style="left:${l.toFixed(1)}%;right:${(100 - r).toFixed(1)}%"></i></div><span>${Math.round(highs[i])}°</span>${p >= 20 ? `<span class="rain">${p}%</span>` : ''}</div>`;
+    }
+    days.innerHTML = dd;
   }
 
   // ---------- init ----------
   function tick() {
     const now = new Date();
     const m = now.getUTCHours() + ':' + now.getUTCMinutes();
-    if (m !== lastMinute) { lastMinute = m; render(); }
+    if (m !== lastMinute) { lastMinute = m; render(); if (detailCity) renderDetail(); }
   }
 
   function init() {
     $('w-done').addEventListener('click', () => setEditing(false));
+    document.querySelectorAll('.lang-toggle button').forEach((b) => b.addEventListener('click', () => setLang(b.dataset.lang)));
+    $('wd-close').addEventListener('click', closeDetail);
     $('add-cancel').addEventListener('click', closeAdd);
     $('add-sheet').addEventListener('click', (e) => { if (e.target.id === 'add-sheet') closeAdd(); });
     $('add-q').addEventListener('input', (e) => { clearTimeout(searchTimer); const q = e.target.value.trim(); searchTimer = setTimeout(() => search(q), 300); });
     document.addEventListener('pointerdown', (e) => {
       if (editing && !e.target.closest('.card') && !e.target.closest('#w-done') && !e.target.closest('.fab-wrap')) setEditing(false);
     });
-    render();
+    setLang(lang);
     fetchWeather();
-    refreshTimer = setInterval(fetchWeather, REFRESH_MS);
+    refreshTimer = setInterval(() => { fetchWeather(); if (detailCity) loadForecast(detailCity, true); }, REFRESH_MS);
     setInterval(tick, 1000);
   }
 
