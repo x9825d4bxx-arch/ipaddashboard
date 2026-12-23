@@ -410,11 +410,37 @@
     } else if (lastInteract && now - lastInteract > 120000) { lastInteract = 0; recenter(true); }
   }
 
+  // ---------- collapsible flight list ----------
+  // Following a plane hides the list; when following stops it comes back, unless it was
+  // already hidden before, or was toggled by hand while following.
+  let panelAuto = false;
+  function setPanel(collapsed, auto) {
+    const page = $('page-flights');
+    if (page.classList.contains('collapsed') === collapsed) return;
+    page.classList.toggle('collapsed', collapsed);
+    const t = $('f-toggle');
+    t.setAttribute('aria-expanded', String(!collapsed));
+    t.setAttribute('aria-label', collapsed ? 'Show flight list' : 'Hide flight list');
+    panelAuto = !!auto && collapsed;
+    localStorage.setItem('desk.panel', collapsed && !auto ? 'closed' : 'open');
+    const settle = () => {
+      if (!map) return;
+      map.invalidateSize({ animate: false });
+      const p = follow && planes.get(follow.hex);
+      if (p) map.setView(followCenter(p), map.getZoom(), { animate: false });
+    };
+    let n = 0;
+    const step = () => { settle(); if (++n < 20) requestAnimationFrame(step); }; // keep the map filling the space while it animates
+    requestAnimationFrame(step);
+    setTimeout(settle, 360);
+  }
+
   // ---------- follow mode ----------
   function startFollow(hex) {
     stopFollow(false);
     const p = planes.get(hex);
     if (!p) return;
+    if (!$('page-flights').classList.contains('collapsed')) setPanel(true, true);
     follow = { hex, pausedUntil: 0, hist: p.trail.slice(), traceAt: 0 };
     const color = kindColor(p);
     follow.histLine = L.polyline(follow.hist, { color, weight: 3, opacity: 0.9, interactive: false }).addTo(map);
@@ -440,6 +466,7 @@
     if (!follow) return;
     ['histLine', 'projLine', 'endMarkers'].forEach((k) => { if (follow[k]) map.removeLayer(follow[k]); });
     follow = null;
+    if (panelAuto) setPanel(false);
     lastInteract = Date.now() - 110000; // drift back to the JFK view ~10 s later
     if (rerender !== false) renderDetail();
   }
@@ -739,6 +766,8 @@
     document.querySelectorAll('.f-home').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.site === SITE.code) { stopFollow(); lastInteract = 0; recenter(true); } else setSite(b.dataset.site);
     }));
+    $('f-toggle').addEventListener('click', () => setPanel(!$('page-flights').classList.contains('collapsed')));
+    if (localStorage.getItem('desk.panel') === 'closed') setPanel(true);
     applySiteText();
     tickClock();
     setInterval(tickClock, 5000);
